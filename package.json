@@ -10,7 +10,8 @@
     "build": "mastra build",
     "start": "mastra start",
     "db:up": "docker compose up -d --wait",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "keywords": [],
   "author": "",

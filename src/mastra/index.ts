@@ -17,10 +17,13 @@ import { join } from 'node:path';
 
 import { Mastra } from '@mastra/core/mastra';
 import { createFactorySecretEncryption, LocalFactorySandbox, MastraFactory } from '@mastra/factory';
+import type { FactoryIntegration } from '@mastra/factory';
 import { GithubIntegration } from '@mastra/factory/integrations/github/integration';
+import { SlackIntegration } from '@mastra/factory/integrations/slack/integration';
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { removeIdleSessionFolders } from './session-cleanup';
+import { SlackQuestionsIntegration } from './slack-questions';
 import { PatchedMastraAuthWorkos } from './workos-auth';
 
 function requiredEnv(name: string): string {
@@ -74,6 +77,38 @@ function localSandbox(): LocalFactorySandbox {
 
 const databaseUrl = requiredEnv('DATABASE_URL');
 
+/** Reads a variable that can be missing or empty. */
+function optionalEnv(name: string): string | undefined {
+  return process.env[name]?.trim() || undefined;
+}
+
+/**
+ * Factory's Slack app. People mention it in a Slack thread to start a
+ * session, after they link their Slack account to Factory one time. With
+ * SLACK_QUESTIONS_CHANNEL_ID, agents can also ask the team blocking questions
+ * in that channel (see slack-questions.ts). Without SLACK_BOT_TOKEN, Factory
+ * has no Slack.
+ */
+function slackIntegrations(): FactoryIntegration[] {
+  const botToken = optionalEnv('SLACK_BOT_TOKEN');
+  if (!botToken) return [];
+  const publicUrl = requiredEnv('MASTRACODE_PUBLIC_URL');
+  const questionsChannelId = optionalEnv('SLACK_QUESTIONS_CHANNEL_ID');
+  return [
+    new SlackIntegration({
+      mode: 'webhook',
+      botToken,
+      signingSecret: requiredEnv('SLACK_SIGNING_SECRET'),
+      // "Sign in with Slack" links a Slack account to a Factory user.
+      clientId: requiredEnv('SLACK_CLIENT_ID'),
+      clientSecret: requiredEnv('SLACK_CLIENT_SECRET'),
+      oidcRedirectBaseUrl: publicUrl,
+      uiOrigin: publicUrl,
+    }),
+    ...(questionsChannelId ? [new SlackQuestionsIntegration({ botToken, channelId: questionsChannelId, publicUrl })] : []),
+  ];
+}
+
 export const factory = new MastraFactory({
   configVersion: 'factory-self-hosted-v1',
   // Reads WORKOS_API_KEY, WORKOS_CLIENT_ID, and WORKOS_REDIRECT_URI. The redirect defaults to <publicUrl>/auth/callback.
@@ -98,6 +133,7 @@ export const factory = new MastraFactory({
       slug: requiredEnv('GITHUB_APP_SLUG'),
       webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
     }),
+    ...slackIntegrations(),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
