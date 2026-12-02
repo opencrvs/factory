@@ -20,8 +20,11 @@ import { createFactorySecretEncryption, LocalFactorySandbox, MastraFactory } fro
 import type { FactoryIntegration } from '@mastra/factory';
 import { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 import { SlackIntegration } from '@mastra/factory/integrations/slack/integration';
+import type { AuditStorage } from '@mastra/factory/storage/domains/audit/base';
+import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-items/base';
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
+import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { PatchedMastraAuthWorkos } from './workos-auth';
@@ -109,6 +112,17 @@ function slackIntegrations(): FactoryIntegration[] {
   ];
 }
 
+const storage = new PgFactoryStorage({ id: 'factory-storage', connectionString: databaseUrl });
+
+const github = new GithubIntegration({
+  appId: requiredEnv('GITHUB_APP_ID'),
+  privateKey: requiredEnv('GITHUB_APP_PRIVATE_KEY'),
+  clientId: requiredEnv('GITHUB_APP_CLIENT_ID'),
+  clientSecret: requiredEnv('GITHUB_APP_CLIENT_SECRET'),
+  slug: requiredEnv('GITHUB_APP_SLUG'),
+  webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
+});
+
 export const factory = new MastraFactory({
   configVersion: 'factory-self-hosted-v1',
   // Reads WORKOS_API_KEY, WORKOS_CLIENT_ID, and WORKOS_REDIRECT_URI. The redirect defaults to <publicUrl>/auth/callback.
@@ -122,18 +136,19 @@ export const factory = new MastraFactory({
   secretEncryption: createFactorySecretEncryption({
     primary: { id: 'v1', key: Buffer.from(requiredEnv('FACTORY_CREDENTIAL_ENCRYPTION_KEY'), 'base64') },
   }),
-  storage: new PgFactoryStorage({ id: 'factory-storage', connectionString: databaseUrl }),
+  storage,
   vector: new PgVector({ id: 'factory-vectors', connectionString: databaseUrl }),
   integrations: [
-    new GithubIntegration({
-      appId: requiredEnv('GITHUB_APP_ID'),
-      privateKey: requiredEnv('GITHUB_APP_PRIVATE_KEY'),
-      clientId: requiredEnv('GITHUB_APP_CLIENT_ID'),
-      clientSecret: requiredEnv('GITHUB_APP_CLIENT_SECRET'),
-      slug: requiredEnv('GITHUB_APP_SLUG'),
-      webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
-    }),
+    github,
     ...slackIntegrations(),
+    // The build agent asks the person who approved the work to review the pull request (see approver-review.ts).
+    new ApproverReviewIntegration({
+      cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
+      audit: () => storage.getDomain<AuditStorage>('audit'),
+      github: githubAppReviewer(github),
+      githubLogins: parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS),
+      workosApiKey: requiredEnv('WORKOS_API_KEY'),
+    }),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
