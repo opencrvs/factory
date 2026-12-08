@@ -125,18 +125,22 @@ const github = new GithubIntegration({
 });
 
 /**
- * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, the build agent sets the
- * status of the card's GitHub issue on that project when it starts the work
- * (see issue-status.ts). Without it, the agent does not get the tool.
+ * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, a worker moves the GitHub
+ * issue of Factory work forward on that project: when the card enters the
+ * build phase, when the Factory pull request is ready for review, and when
+ * it merges (see issue-status.ts). Without it, Factory does not change the
+ * status of an issue.
  */
 function issueStatusIntegrations(): FactoryIntegration[] {
   const project = parseProjectRef(process.env.FACTORY_ISSUE_PROJECT);
   if (!project) return [];
   return [
     new IssueStatusIntegration({
-      cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
-      github: githubAppIssueStatus(github, project),
-      status: optionalEnv('FACTORY_ISSUE_BUILD_STATUS') ?? 'In Development',
+      github: githubAppIssueStatus(github, project, requiredEnv('GITHUB_APP_SLUG')),
+      // The stage id of the Building phase on the board.
+      buildStage: 'execute',
+      // The options of the Status field on the "OpenCRVS Core" project.
+      statuses: { building: 'In Development', inReview: 'In Code Review', merged: 'Ready for release' },
     }),
   ];
 }
