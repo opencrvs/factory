@@ -4,7 +4,6 @@ import { createTool } from '@mastra/core/tools';
 import type { FactoryIntegration, IntegrationTools } from '@mastra/factory';
 import type { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 import { getFactorySessionAddress } from '@mastra/factory/rules/binding-context';
-import { isHumanActorId } from '@mastra/factory/storage/domains/audit/actors';
 import { z } from 'zod';
 
 const PULL_REQUEST_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/;
@@ -259,10 +258,10 @@ export function createApproverReviewTool(options: ApproverReviewOptions) {
 export function findApprover(card: Card, approvals: AuditEvent[]): Approver | null {
   const done: Approver[] = [];
   for (const entry of card.stageHistory) {
-    if (isHumanActorId(entry.by)) done.push({ userId: entry.by, at: entry.enteredAt, did: 'moved', stage: entry.stage });
+    if (isPerson(entry.by)) done.push({ userId: entry.by, at: entry.enteredAt, did: 'moved', stage: entry.stage });
   }
   for (const event of approvals) {
-    if (event.action !== RUN_APPROVED || !isHumanActorId(event.actorId)) continue;
+    if (event.action !== RUN_APPROVED || !isPerson(event.actorId)) continue;
     if (!event.targets.some(target => target.type === 'work_item' && target.id === card.id)) continue;
     const toolName = typeof event.metadata.toolName === 'string' ? event.metadata.toolName : undefined;
     done.push({ userId: event.actorId, at: new Date(event.occurredAt).toISOString(), did: 'approved', ...(toolName ? { toolName } : {}) });
@@ -270,8 +269,18 @@ export function findApprover(card: Card, approvals: AuditEvent[]): Approver | nu
   const last = done.reduce<Approver | null>((latest, next) => (!latest || Date.parse(next.at) >= Date.parse(latest.at) ? next : latest), null);
   if (last) return last;
 
-  const starter = Object.values(card.sessions).find(session => isHumanActorId(session.startedBy));
+  const starter = Object.values(card.sessions).find(session => isPerson(session.startedBy));
   return starter ? { userId: starter.startedBy, at: card.createdAt.toISOString(), did: 'started' } : null;
+}
+
+/**
+ * People sign in to this Factory with WorkOS, so a person's actor id is a
+ * WorkOS user id. Agents and automation use ids such as `agent:…`,
+ * `github:…` or `factory-rule-dispatcher`. Factory's own isHumanActorId is
+ * not exported since 0.32.0.
+ */
+function isPerson(actorId: string | undefined): actorId is string {
+  return WORKOS_USER_ID.test(actorId ?? '');
 }
 
 /** The run approvals in the project, newest first, back to the time when the card was made. */

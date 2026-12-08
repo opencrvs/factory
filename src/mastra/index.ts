@@ -149,7 +149,7 @@ export const factory = new MastraFactory({
   configVersion: 'factory-self-hosted-v1',
   // Reads WORKOS_API_KEY, WORKOS_CLIENT_ID, and WORKOS_REDIRECT_URI. The redirect defaults to <publicUrl>/auth/callback.
   // Without a fixed cookie password every restart signs everyone out.
-  // PatchedMastraAuthWorkos fixes the session cookie and logs a failed sign-in (see workos-auth.ts).
+  // PatchedMastraAuthWorkos logs a failed sign-in (see workos-auth.ts).
   auth: new PatchedMastraAuthWorkos({
     fetchMemberships: true,
     session: { cookiePassword: requiredEnv('WORKOS_COOKIE_PASSWORD') },
