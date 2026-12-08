@@ -25,6 +25,7 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
+import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { PatchedMastraAuthWorkos } from './workos-auth';
@@ -123,6 +124,23 @@ const github = new GithubIntegration({
   webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
 });
 
+/**
+ * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, the build agent sets the
+ * status of the card's GitHub issue on that project when it starts the work
+ * (see issue-status.ts). Without it, the agent does not get the tool.
+ */
+function issueStatusIntegrations(): FactoryIntegration[] {
+  const project = parseProjectRef(process.env.FACTORY_ISSUE_PROJECT);
+  if (!project) return [];
+  return [
+    new IssueStatusIntegration({
+      cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
+      github: githubAppIssueStatus(github, project),
+      status: optionalEnv('FACTORY_ISSUE_BUILD_STATUS') ?? 'In Development',
+    }),
+  ];
+}
+
 export const factory = new MastraFactory({
   configVersion: 'factory-self-hosted-v1',
   // Reads WORKOS_API_KEY, WORKOS_CLIENT_ID, and WORKOS_REDIRECT_URI. The redirect defaults to <publicUrl>/auth/callback.
@@ -149,6 +167,7 @@ export const factory = new MastraFactory({
       githubLogins: parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS),
       workosApiKey: requiredEnv('WORKOS_API_KEY'),
     }),
+    ...issueStatusIntegrations(),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
