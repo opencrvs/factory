@@ -20,8 +20,11 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 
 ## Boards and stages
 
-- `src/mastra/boards/main.ts` defines the Main board (key `work`). Each start writes it into every project with `factory.upsertBoard()`, so changes to the Main board in the Factory UI are lost. Change the board in the code.
-- `src/mastra/boards/main.test.ts` runs `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`. `upsertBoard()` runs the same checks, and a board that fails them stops the start.
+- `src/mastra/boards/` defines two boards. Each start writes them into every project with `factory.upsertBoard()`, so changes to them in the Factory UI are lost. Change the boards in the code.
+  - The Main board (key `work`) takes the issues of people. It is Factory's Work board with no Triage.
+  - The Automations board (key `automations`) takes the issues of the automated inputs. Its working stages start on their own, and Planning approves its own plan.
+- The board tests run `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`. `upsertBoard()` runs the same checks, and a board that fails them stops the start. A change that removes a phase also stops the start while a card is in that phase.
+- Factory finds the pull request loop of a board by what its phases declare, not by the key `work`: the review phase is in the `review` context and grants `factory_review_source`. The intake routes for issue status events apply only to the cards on their own board.
 - The skills of our own stages are folders in `src/mastra/factory-skills/`. A skill that a person edits in Settings › Skills takes precedence over the code. `GET /web/factory/skills?projectId=<project id>` returns the skills with the edits of that project.
 - On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
 
