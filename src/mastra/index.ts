@@ -251,8 +251,15 @@ const preparedArgs = await factory.prepare();
 // The Main board for the issues of people, and the Automations board for the
 // issues of the automated inputs (see boards/). Each start writes them into
 // every project, so edits to them in the Factory UI are lost at the next start.
-await factory.upsertBoard(mainBoard(), { projects: 'all' });
-await factory.upsertBoard(automationsBoard(), { projects: 'all' });
+// Factory refuses a board that removes a phase while a card is in it. Then the
+// project keeps its stored board, and the server still starts.
+for (const board of [mainBoard(), automationsBoard()]) {
+  try {
+    await factory.upsertBoard(board, { projects: 'all' });
+  } catch (error) {
+    console.error(`[boards] Factory refused the board "${board.key}", so each project keeps its stored board: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
 // Construct the server-owned Mastra HERE so the `new Mastra(...)` literal lives
 // in the entry file (see module docs). `prepare()` returns the constructor args
