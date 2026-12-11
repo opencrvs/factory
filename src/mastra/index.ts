@@ -25,7 +25,7 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
-import { appLogin, AUTOMATED_SOURCE_LABELS, metaBoard, START_LABEL } from './boards/meta';
+import { appLogin, AUTOMATED_SOURCE_LABELS, mainBoard, START_LABEL } from './boards/main';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
@@ -245,10 +245,10 @@ export const factory = new MastraFactory({
 
 const preparedArgs = await factory.prepare();
 
-// The Meta board, with Triage, Root cause and Needs a person (see boards/meta.ts).
+// The Main board, with Triage, Root cause and Needs a person (see boards/main.ts).
 // It replaces the board in every project at each start, so edits to the Meta
 // board in the Factory UI are lost at the next start.
-await factory.upsertBoard(metaBoard(factoryAppLogin), { projects: 'all' });
+await factory.upsertBoard(mainBoard(factoryAppLogin), { projects: 'all' });
 
 // Construct the server-owned Mastra HERE so the `new Mastra(...)` literal lives
 // in the entry file (see module docs). `prepare()` returns the constructor args

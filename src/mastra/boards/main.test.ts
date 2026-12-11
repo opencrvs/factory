@@ -7,17 +7,17 @@ import { workSeedWithTriage } from '@mastra/factory';
 import { workBoard } from '@mastra/factory/boards';
 import { codeBehaviourConflicts, compileStoredBoard } from '@mastra/factory/boards/stored-board';
 
-import { automatedCardRule, metaBoard, metaInstructions } from './meta.ts';
+import { automatedCardRule, mainBoard, mainInstructions } from './main.ts';
 
 const LOGIN = 'opencrvs-factory[bot]';
-const board = metaBoard(LOGIN);
+const board = mainBoard(LOGIN);
 const phase = (key: string) => {
   const found = board.phases.find(candidate => candidate.key === key);
   assert.ok(found, `The board has no phase "${key}".`);
   return found;
 };
 
-describe('the Meta board', () => {
+describe('the Main board', () => {
   test('passes the checks that factory.upsertBoard() runs for the work key', () => {
     assert.deepEqual(codeBehaviourConflicts(board, workBoard), []);
     assert.doesNotThrow(() => compileStoredBoard(board, workBoard));
@@ -25,7 +25,7 @@ describe('the Meta board', () => {
 
   test('has the shared stages in order', () => {
     assert.equal(board.key, 'work');
-    assert.equal(board.name, 'Meta');
+    assert.equal(board.name, 'Main');
     assert.deepEqual(
       board.phases.map(({ key }) => key),
       ['intake', 'triage', 'root-cause', 'planning', 'execute', 'pr-review', 'needs-person', 'done', 'canceled'],
@@ -73,7 +73,7 @@ describe('the Meta board', () => {
   });
 
   test('keeps the stage instructions within the limit of Factory, and each has the learning rule', () => {
-    for (const [key, text] of Object.entries(metaInstructions(LOGIN))) {
+    for (const [key, text] of Object.entries(mainInstructions(LOGIN))) {
       assert.ok(text.length <= 1000, `${key} has ${text.length} characters`);
       assert.match(text, /Learning rule/, key);
       assert.equal(phase(key).runner?.instructions, text, key);

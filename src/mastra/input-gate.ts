@@ -50,7 +50,7 @@ export interface GateStart {
  * The cards that the gate starts now: for each source that is on, the oldest
  * cards that wait in Intake, until the source has `maxActive` cards in the
  * active phases. A card counts when the Factory app filed its issue, the
- * issue is open, and it is on the Meta board (`work`).
+ * issue is open, and it is on the Main board (`work`).
  *
  * A card in Intake that has the start label and was never in another phase
  * counts as active: the intake route did not move it yet. A card that came

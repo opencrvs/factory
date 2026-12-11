@@ -46,7 +46,7 @@ const LESSON_IN_HANDOFF =
   'Write each such fact, its cost and the most specific context file for it (AGENTS.md, CONTEXT.md, docs/coding-standards/, docs/adr/ or .claude/skills/) under "What the factory learned" in your handoff. Planning makes each one a step of the plan.';
 
 /** The `runner.instructions` of each phase. Factory takes at most 1,000 characters. */
-export function metaInstructions(login: string): Record<'triage' | 'root-cause' | 'planning' | 'execute' | 'pr-review', string> {
+export function mainInstructions(login: string): Record<'triage' | 'root-cause' | 'planning' | 'execute' | 'pr-review', string> {
   return {
     triage: [AUTOMATED(login), LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
     'root-cause': [AUTOMATED(login), LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
@@ -72,18 +72,21 @@ export function metaInstructions(login: string): Record<'triage' | 'root-cause' 
 }
 
 /**
- * The Meta board (`work`). It is Factory's Work board with Triage, plus:
+ * The Main board. It takes all the issues of the factory. Its key stays
+ * `work`, so that the cards, the intake routes and the code rules of
+ * Factory's Work board keep working. It is Factory's Work board with Triage,
+ * plus:
  * - Root cause, between Triage and Planning,
  * - Needs a person, a resting phase for cards that an agent cannot take further,
  * - automatic starts and plan approval for automated cards only,
  * - the stage instructions, with the learning rule.
  *
- * index.ts writes it into every project at each start, so edits to the Meta
+ * index.ts writes it into every project at each start, so edits to the Main
  * board in the Factory UI are lost at the next start. Change the board here.
  */
-export function metaBoard(login: string): StoredBoardInput {
+export function mainBoard(login: string): StoredBoardInput {
   const automated = automatedCardRule(login);
-  const instructions = metaInstructions(login);
+  const instructions = mainInstructions(login);
   const seed = workSeedWithTriage();
   const phase = (key: string): StoredPhase => {
     const found = seed.phases.find(candidate => candidate.key === key);
@@ -101,7 +104,7 @@ export function metaBoard(login: string): StoredBoardInput {
 
   return {
     key: 'work',
-    name: 'Meta',
+    name: 'Main',
     phases: [
       { ...intake, nextPhases: withNext(intake, 'root-cause') },
       {
