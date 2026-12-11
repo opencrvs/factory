@@ -165,6 +165,27 @@ describe('the gate sweep', () => {
     assert.deepEqual(labelled.slice(0, 2), ['1 factory:start', '2 factory:start']);
   });
 
+  test('counts and labels a card once when Factory gives it for two projects', async () => {
+    const labelled: string[] = [];
+    const one = source([1, 2]);
+    const twice: GateCardSource = {
+      projects: async () => [
+        { id: 'p1', orgId: 'o1' },
+        { id: 'p2', orgId: 'o1' },
+      ],
+      cards: one.cards,
+    };
+    const sweep = createGateSweep({
+      ...OPTIONS,
+      maxActive: 2,
+      cards: twice,
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+    });
+
+    assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1', 'opencrvs/opencrvs-core#2']);
+    assert.deepEqual(labelled, ['1', '2']);
+  });
+
   test('keeps going when GitHub refuses a label', async () => {
     const sweep = createGateSweep({
       ...OPTIONS,

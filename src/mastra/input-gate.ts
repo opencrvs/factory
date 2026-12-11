@@ -165,10 +165,19 @@ export function createGateSweep(options: InputGateOptions & { cards: GateCardSou
   const recent = new Map<string, number>();
   return async () => {
     for (const [name, at] of recent) if (at < now() - RECENT_START_MS) recent.delete(name);
-    const cards: GateCard[] = [];
+    // Factory can give the same card for more than one project. Keep each
+    // issue once, so that an active card counts once and gets one label.
+    const byIssue = new Map<string, GateCard>();
     for (const project of await options.cards.projects()) {
-      for (const card of await options.cards.cards({ orgId: project.orgId, factoryProjectId: project.id })) cards.push(inputGateCard(card));
+      for (const raw of await options.cards.cards({ orgId: project.orgId, factoryProjectId: project.id })) {
+        const card = inputGateCard(raw);
+        const name = card.issue ? issueName(card.issue) : null;
+        if (!name) continue;
+        const kept = byIssue.get(name);
+        if (!kept || card.phaseHistory.length > kept.phaseHistory.length) byIssue.set(name, card);
+      }
     }
+    const cards = [...byIssue.values()];
     const started: string[] = [];
     for (const { source, issue } of cardsToStart(cards, options, new Set(recent.keys()))) {
       const name = issueName(issue);
