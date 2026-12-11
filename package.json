@@ -25,10 +25,12 @@
     "@mastra/core": "latest",
     "@mastra/factory": "latest",
     "@mastra/pg": "latest",
+    "pg": "^8.23.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "latest",
+    "@types/pg": "^8.23.1",
     "mastra": "latest",
     "typescript": "^6.0.3"
   }
