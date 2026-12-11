@@ -53,6 +53,7 @@ function setup({
   refuseReview = undefined as Error | undefined,
   identities = [] as unknown[],
   inFactorySession = true,
+  isAutomated = undefined as ((workItem: { labels: string[]; author: string | null }) => boolean) | undefined,
 } = {}) {
   const calls = { setBody: [] as string[], requestReview: [] as string[], auditPages: 0, workos: [] as Array<{ url: string; authorization: string | null }> };
   const tool = createApproverReviewTool({
@@ -87,6 +88,7 @@ function setup({
     githubLogins: parseGithubLogins(logins),
     workosApiKey: WORKOS_KEY,
     sessionAddress: () => (inFactorySession ? { orgId: ORG, factoryProjectId: PROJECT, sessionId: SESSION } : null),
+    ...(isAutomated ? { isAutomated } : {}),
     fetch: async (url, init) => {
       calls.workos.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') });
       return Response.json(identities);
@@ -98,6 +100,41 @@ function setup({
 }
 
 describe('request_review_from_approver', () => {
+  describe('a card from an automated input', () => {
+    const automated = (workItem: { labels: string[]; author: string | null }) =>
+      workItem.labels.includes('source:flaky-e2e') && workItem.author === 'opencrvs-factory[bot]';
+    const workItem = { labels: ['source:flaky-e2e', 'kind:flaky'], author: 'opencrvs-factory[bot]' };
+    const noPerson = [
+      { stage: 'intake', enteredAt: '2026-12-01T08:00:00Z', by: 'factory-rule-dispatcher' },
+      { stage: 'triage', enteredAt: '2026-12-01T08:05:00Z', by: 'factory-rule-dispatcher' },
+      { stage: 'execute', enteredAt: '2026-12-01T10:00:00Z', by: 'agent:binding-1' },
+    ];
+
+    test('asks nobody when no person moved it, because claude-review picks the reviewers', async () => {
+      const github = setup({ theCard: card({ stageHistory: noPerson, workItem }), isAutomated: automated });
+
+      const result = await github.run();
+
+      assert.equal(result.requested, false);
+      assert.match(result.message, /claude-review picks the reviewers/);
+      assert.deepEqual(github.calls.setBody, []);
+      assert.deepEqual(github.calls.requestReview, []);
+    });
+
+    test('asks the person who moved it, for example out of Needs a person', async () => {
+      const stageHistory = [...noPerson, { stage: 'planning', enteredAt: '2026-12-01T11:00:00Z', by: ALICE }];
+      const github = setup({ theCard: card({ stageHistory, workItem }), isAutomated: automated });
+
+      assert.equal((await github.run()).login, 'alice-gh');
+    });
+
+    test('a card that a person filed still gets the old message', async () => {
+      const github = setup({ theCard: card({ stageHistory: noPerson, workItem: { labels: ['bug'], author: 'riku' } }), isAutomated: automated });
+
+      assert.match((await github.run()).message, /No person moved this card/);
+    });
+  });
+
   test('requests a review from the last person who moved the card, and mentions them', async () => {
     const github = setup();
 

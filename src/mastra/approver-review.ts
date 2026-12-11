@@ -34,6 +34,8 @@ export interface Card {
   createdAt: Date;
   stageHistory: Array<{ stage: string; enteredAt: string; by: string }>;
   sessions: Record<string, { startedBy: string }>;
+  /** The issue or pull request of the card. */
+  workItem?: { labels: string[]; author: string | null };
 }
 
 export interface AuditLog {
@@ -92,6 +94,12 @@ export interface ApproverReviewOptions {
   githubLogins?: ReadonlyMap<string, string>;
   /** Lets the tool find the GitHub account of a person who signs in to Factory with GitHub. */
   workosApiKey?: string;
+  /**
+   * Tells a card from an automated input. When no person moved or approved
+   * such a card, the tool asks nobody: claude-review in opencrvs-core picks
+   * the reviewers of the pull requests of the Factory GitHub App.
+   */
+  isAutomated?: (workItem: NonNullable<Card['workItem']>) => boolean;
   /** For tests. */
   sessionAddress?: (requestContext: RequestContext | undefined) => SessionAddress | null;
   /** For tests. */
@@ -212,6 +220,12 @@ export function createApproverReviewTool(options: ApproverReviewOptions) {
         if (pullRequest.state !== 'open') return { requested: false, message: `${name} is not open.` };
 
         const approver = findApprover(card, await approvalsOf(options.audit(), address, card));
+        if (!approver && card.workItem && options.isAutomated?.(card.workItem)) {
+          return {
+            requested: false,
+            message: 'This card is from an automated input, and no person moved it. claude-review picks the reviewers of Factory pull requests, so you need not ask for a reviewer.',
+          };
+        }
         if (!approver) {
           return { requested: false, message: 'No person moved this card or approved a run on it. Say in your handoff that the pull request needs a reviewer.' };
         }

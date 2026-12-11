@@ -25,9 +25,11 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
+import { appLogin, AUTOMATED_SOURCE_LABELS, metaBoard, START_LABEL } from './boards/meta';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
+import { InputGateIntegration, githubAppLabels, parseInputsOff } from './input-gate';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -118,12 +120,16 @@ function slackIntegrations(): FactoryIntegration[] {
 
 const storage = new PgFactoryStorage({ id: 'factory-storage', connectionString: databaseUrl });
 
+const githubAppSlug = requiredEnv('GITHUB_APP_SLUG');
+/** The issue author of the Factory GitHub App. The automated inputs file their issues as it. */
+const factoryAppLogin = appLogin(githubAppSlug);
+
 const github = new GithubIntegration({
   appId: requiredEnv('GITHUB_APP_ID'),
   privateKey: requiredEnv('GITHUB_APP_PRIVATE_KEY'),
   clientId: requiredEnv('GITHUB_APP_CLIENT_ID'),
   clientSecret: requiredEnv('GITHUB_APP_CLIENT_SECRET'),
-  slug: requiredEnv('GITHUB_APP_SLUG'),
+  slug: githubAppSlug,
   webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
 });
 
@@ -158,7 +164,7 @@ function issueStatusIntegrations(): FactoryIntegration[] {
   if (!project) return [];
   return [
     new IssueStatusIntegration({
-      github: githubAppIssueStatus(github, project, requiredEnv('GITHUB_APP_SLUG')),
+      github: githubAppIssueStatus(github, project, githubAppSlug),
       // The stage id of the Building phase on the board.
       buildStage: 'execute',
       // The options of the Status field on the "OpenCRVS Core" project.
@@ -192,8 +198,21 @@ export const factory = new MastraFactory({
       github: githubAppReviewer(github),
       githubLogins: parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS),
       workosApiKey: requiredEnv('WORKOS_API_KEY'),
+      // claude-review picks the reviewers of the pull requests of automated cards.
+      isAutomated: workItem => workItem.author === factoryAppLogin && workItem.labels.some(label => AUTOMATED_SOURCE_LABELS.includes(label)),
     }),
     ...issueStatusIntegrations(),
+    // Holds the cards of the automated inputs in Intake while an input has
+    // FACTORY_INPUT_MAX_ACTIVE cards in the working stages (see input-gate.ts).
+    // FACTORY_INPUTS_OFF names the inputs that are off, such as `flaky-e2e`, or `all`.
+    new InputGateIntegration({
+      github: githubAppLabels(github),
+      appLogin: factoryAppLogin,
+      sourceLabels: AUTOMATED_SOURCE_LABELS,
+      startLabel: START_LABEL,
+      maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 3, 1),
+      off: parseInputsOff(process.env.FACTORY_INPUTS_OFF),
+    }),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
@@ -214,6 +233,11 @@ export const factory = new MastraFactory({
 });
 
 const preparedArgs = await factory.prepare();
+
+// The Meta board, with Triage, Root cause and Needs a person (see boards/meta.ts).
+// It replaces the board in every project at each start, so edits to the Meta
+// board in the Factory UI are lost at the next start.
+await factory.upsertBoard(metaBoard(factoryAppLogin), { projects: 'all' });
 
 // Construct the server-owned Mastra HERE so the `new Mastra(...)` literal lives
 // in the entry file (see module docs). `prepare()` returns the constructor args
