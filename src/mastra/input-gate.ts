@@ -15,6 +15,8 @@ export const ACTIVE_PHASES = ['triage', 'root-cause', 'planning', 'execute', 'pr
 
 /** The parts of a card that the gate reads. inputGateCard() reads them from a Factory card. */
 export interface GateCard {
+  /** The id of the card. Each project has its own card for an issue. */
+  id?: string;
   board: string | null;
   /** The phase that the card is in. */
   phase: string | undefined;
@@ -90,6 +92,7 @@ export function cardsToStart(cards: readonly GateCard[], options: GateOptions, r
 
 /** Reads a Factory card. The Card type of `@mastra/factory` is not a public API, so an upgrade can change it. The sweep adds the source. */
 export function inputGateCard(card: {
+  id?: string;
   board: string | null;
   stages: readonly string[];
   stageHistory: ReadonlyArray<{ stage: string }>;
@@ -105,6 +108,7 @@ export function inputGateCard(card: {
 }): GateCard {
   const [, owner, repo, number] = ISSUE_URL.exec(card.workItem.url ?? '') ?? [];
   return {
+    ...(card.id ? { id: card.id } : {}),
     board: card.board,
     phase: card.stages[0],
     phaseHistory: card.stageHistory.map(entry => entry.stage),
@@ -180,20 +184,21 @@ export function createGateSweep(options: InputGateOptions & { cards: GateCardSou
   const recent = new Map<string, number>();
   return async () => {
     for (const [name, at] of recent) if (at < now() - RECENT_START_MS) recent.delete(name);
-    // Factory can give the same card for more than one project. Keep each
-    // issue once, so that an active card counts once and gets one label.
-    const byIssue = new Map<string, GateCard>();
+    // Another project, even in another organization, can sync the same
+    // repository and have its own card for the same issue, on another board.
+    // So keep every card, once by its id, and let the board decide. Never keep
+    // one card for each issue: that can drop the card on our board.
+    const byId = new Map<string, GateCard>();
     for (const project of await options.cards.projects()) {
       for (const raw of await options.cards.cards({ orgId: project.orgId, factoryProjectId: project.id })) {
         const card = inputGateCard(raw);
-        const name = card.issue ? issueName(card.issue) : null;
-        if (!name) continue;
-        const kept = byIssue.get(name);
-        if (!kept || card.phaseHistory.length > kept.phaseHistory.length) byIssue.set(name, card);
+        if (!card.issue) continue;
+        byId.set(card.id ?? `${project.id}|${issueName(card.issue)}`, card);
       }
     }
-    const sources = await options.sources([...byIssue.values()].filter(card => card.author === options.appLogin).map(card => card.issue!));
-    const cards = [...byIssue.values()].map(card => ({ ...card, source: sources.get(issueName(card.issue!)) ?? null }));
+    const ours = [...byId.values()].filter(card => card.board === options.boardKey && card.author === options.appLogin);
+    const sources = await options.sources(ours.map(card => card.issue!));
+    const cards = ours.map(card => ({ ...card, source: sources.get(issueName(card.issue!)) ?? null }));
     const started: string[] = [];
     for (const { source, issue } of cardsToStart(cards, options, new Set(recent.keys()))) {
       const name = issueName(issue);

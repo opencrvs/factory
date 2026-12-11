@@ -157,6 +157,7 @@ describe('the gate sweep', () => {
       projects: async () => [{ id: 'p1', orgId: 'o1' }],
       cards: async () =>
         issueNumbers.map(number => ({
+          id: `card-${number}`,
           board: 'automations',
           stages: ['intake'],
           stageHistory: [{ stage: 'intake' }],
@@ -192,7 +193,7 @@ describe('the gate sweep', () => {
     assert.deepEqual(labelled.slice(0, 2), ['1 factory:start', '2 factory:start']);
   });
 
-  test('counts and labels a card once when Factory gives it for two projects', async () => {
+  test('counts and labels a card once when Factory gives the same card for two projects', async () => {
     const labelled: string[] = [];
     const one = source([1, 2]);
     const twice: GateCardSource = {
@@ -212,6 +213,28 @@ describe('the gate sweep', () => {
 
     assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1', 'opencrvs/opencrvs-core#2']);
     assert.deepEqual(labelled, ['1', '2']);
+  });
+
+  test('starts our card when another project has its own card for the same issue on another board', async () => {
+    // As in production: a project of another organization syncs opencrvs-core too, and comes first.
+    const labelled: string[] = [];
+    const theirs = { ...(await source([1]).cards({ orgId: 'o2', factoryProjectId: 'p2' }))[0]!, id: 'their-card', board: 'work' };
+    const two: GateCardSource = {
+      projects: async () => [
+        { id: 'p2', orgId: 'o2' },
+        { id: 'p1', orgId: 'o1' },
+      ],
+      cards: async scope => (scope.factoryProjectId === 'p2' ? [theirs] : source([1]).cards(scope)),
+    };
+    const sweep = createGateSweep({
+      ...OPTIONS,
+      sources: allFlaky,
+      cards: two,
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+    });
+
+    assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1']);
+    assert.deepEqual(labelled, ['1']);
   });
 
   test('starts no card whose issue the findings table does not know', async () => {
