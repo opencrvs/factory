@@ -24,3 +24,8 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - `src/mastra/boards/meta.test.ts` runs `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`. `upsertBoard()` runs the same checks, and a board that fails them stops the start.
 - The skills of our own stages are folders in `src/mastra/factory-skills/`. A skill that a person edits in Settings › Skills takes precedence over the code. `GET /web/factory/skills?projectId=<project id>` returns the skills with the edits of that project.
 - On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
+
+## The GitHub App
+
+- The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run. `review-level/review-level.ts` then sets only the labels.
+- The GitHub CLI in the image uploads images and videos to a pull request with `gh pr edit --attach` (gh 2.106.0).
