@@ -17,3 +17,10 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 ## Run the server
 
 `npm run dev` serves only the Factory UI and the API, at http://localhost:4111. It does not serve Mastra Studio, and the build does not include it. The API answers 401 without a WorkOS sign-in.
+
+## Boards and stages
+
+- `src/mastra/boards/meta.ts` defines the Meta board (`work`). Each start writes it into every project with `factory.upsertBoard()`, so changes to the Meta board in the Factory UI are lost. Change the board in the code.
+- `src/mastra/boards/meta.test.ts` runs `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`. `upsertBoard()` runs the same checks, and a board that fails them stops the start.
+- The skills of our own stages are folders in `src/mastra/factory-skills/`. A skill that a person edits in Settings › Skills takes precedence over the code. `GET /web/factory/skills?projectId=<project id>` returns the skills with the edits of that project.
+- On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
