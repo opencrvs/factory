@@ -4,10 +4,13 @@ import { describe, test } from 'node:test';
 import { cardsToStart, createGateSweep, inputGateCard, parseInputsOff, type GateCard, type GateCardSource, type GateOptions } from './input-gate.ts';
 
 const APP = 'opencrvs-factory[bot]';
+
+/** The findings table, for the sweep: every issue is from the flaky-e2e input. */
+const allFlaky = async (issues: readonly { owner: string; repo: string; number: number }[]) =>
+  new Map(issues.map(issue => [`${issue.owner}/${issue.repo}#${issue.number}`, 'flaky-e2e']));
 const OPTIONS: GateOptions = {
   boardKey: 'automations',
   appLogin: APP,
-  sourceLabels: ['source:flaky-e2e', 'source:perf-budget'],
   startLabel: 'factory:start',
   maxActive: 3,
   off: new Set(),
@@ -21,7 +24,8 @@ function card(overrides: Partial<GateCard> & { phase?: string } = {}): GateCard 
     board: 'automations',
     phase: 'intake',
     phaseHistory: [overrides.phase ?? 'intake'],
-    labels: ['source:flaky-e2e', 'kind:flaky'],
+    labels: [],
+    source: 'flaky-e2e',
     author: APP,
     state: 'open',
     hasOpenPullRequest: false,
@@ -49,7 +53,7 @@ describe('cardsToStart', () => {
 
   test('counts each source on its own', () => {
     const busy = [card({ phase: 'planning' }), card({ phase: 'planning' }), card({ phase: 'planning' }), card()];
-    const other = card({ labels: ['source:perf-budget', 'kind:perf'] });
+    const other = card({ source: 'perf-budget' });
 
     assert.deepEqual(started([...busy, other]), [other.issue!.number]);
   });
@@ -57,7 +61,7 @@ describe('cardsToStart', () => {
   test('does not count cards that wait for a person', () => {
     const cards = [
       card({ phase: 'needs-person', phaseHistory: ['intake', 'triage', 'root-cause', 'needs-person'] }),
-      card({ phase: 'intake', labels: ['source:flaky-e2e', 'factory:start'], phaseHistory: ['intake', 'triage', 'intake'] }),
+      card({ phase: 'intake', labels: ['factory:start'], phaseHistory: ['intake', 'triage', 'intake'] }),
       card({ phase: 'done', phaseHistory: ['intake', 'triage', 'done'] }),
       card(),
     ];
@@ -74,13 +78,13 @@ describe('cardsToStart', () => {
   });
 
   test('a card that came back to Intake is not started again', () => {
-    const back = card({ phase: 'intake', labels: ['source:flaky-e2e'], phaseHistory: ['intake', 'triage', 'intake'] });
+    const back = card({ phase: 'intake', phaseHistory: ['intake', 'triage', 'intake'] });
 
     assert.deepEqual(started([back]), []);
   });
 
   test('counts a card that has the start label but did not move yet, and a card that it started a moment ago', () => {
-    const labelled = card({ labels: ['source:flaky-e2e', 'factory:start'] });
+    const labelled = card({ labels: ['factory:start'] });
     const justStarted = card();
     const waiting = [card(), card()];
 
@@ -89,14 +93,14 @@ describe('cardsToStart', () => {
     ]);
   });
 
-  test('ignores cards that a person filed, closed issues and cards on other boards', () => {
-    const cards = [card({ author: 'riku' }), card({ state: 'closed' }), card({ board: 'performance-tracking' }), card({ board: 'work' })];
+  test('ignores cards that a person filed, closed issues, cards on other boards and issues that the findings table does not know', () => {
+    const cards = [card({ author: 'riku' }), card({ state: 'closed' }), card({ board: 'performance-tracking' }), card({ board: 'work' }), card({ source: null })];
 
     assert.deepEqual(started(cards), []);
   });
 
   test('starts nothing for an input that is off', () => {
-    const cards = [card(), card({ labels: ['source:perf-budget'] })];
+    const cards = [card(), card({ source: 'perf-budget' })];
 
     assert.deepEqual(started(cards, { off: parseInputsOff('flaky-e2e') }), [cards[1]!.issue!.number]);
     assert.deepEqual(started(cards, { off: parseInputsOff('all') }), []);
@@ -110,7 +114,7 @@ describe('inputGateCard', () => {
       stages: ['intake'],
       stageHistory: [{ stage: 'intake' }],
       workItem: {
-        labels: ['source:flaky-e2e'],
+        labels: [],
         author: APP,
         state: 'open',
         url: 'https://github.com/opencrvs/opencrvs-core/issues/123',
@@ -157,7 +161,7 @@ describe('the gate sweep', () => {
           stages: ['intake'],
           stageHistory: [{ stage: 'intake' }],
           workItem: {
-            labels: ['source:flaky-e2e'],
+            labels: [],
             author: APP,
             state: 'open',
             url: `https://github.com/opencrvs/opencrvs-core/issues/${number}`,
@@ -172,6 +176,7 @@ describe('the gate sweep', () => {
     let time = 0;
     const sweep = createGateSweep({
       ...OPTIONS,
+      sources: allFlaky,
       maxActive: 2,
       cards: source([1, 2, 3, 4]),
       github: { addLabel: async (issue, label) => void labelled.push(`${issue.number} ${label}`) },
@@ -199,6 +204,7 @@ describe('the gate sweep', () => {
     };
     const sweep = createGateSweep({
       ...OPTIONS,
+      sources: allFlaky,
       maxActive: 2,
       cards: twice,
       github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
@@ -208,9 +214,23 @@ describe('the gate sweep', () => {
     assert.deepEqual(labelled, ['1', '2']);
   });
 
+  test('starts no card whose issue the findings table does not know', async () => {
+    const labelled: string[] = [];
+    const sweep = createGateSweep({
+      ...OPTIONS,
+      sources: async () => new Map(),
+      cards: source([1]),
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+    });
+
+    assert.deepEqual(await sweep(), []);
+    assert.deepEqual(labelled, []);
+  });
+
   test('keeps going when GitHub refuses a label', async () => {
     const sweep = createGateSweep({
       ...OPTIONS,
+      sources: allFlaky,
       cards: source([1, 2]),
       github: {
         addLabel: async issue => {

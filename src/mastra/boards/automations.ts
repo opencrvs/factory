@@ -6,12 +6,6 @@ type StoredPhase = StoredBoardInput['phases'][number];
 /** The key of the Automations board. The intake routes and the input gate use it. */
 export const AUTOMATIONS_BOARD_KEY = 'automations';
 
-/**
- * The `source:` labels of the automated inputs. An issue from an input has
- * one of them. Add the label of each new input here.
- */
-export const AUTOMATED_SOURCE_LABELS = ['source:flaky-e2e'];
-
 /** The label that the input gate adds to send a waiting card to Triage (see input-gate.ts). */
 export const START_LABEL = 'factory:start';
 
@@ -24,12 +18,13 @@ export function appLogin(appSlug: string): string {
 }
 
 /**
- * An issue from an automated input: it has a `source:` label, and the
- * Factory GitHub App filed it. Factory does not trust the app as an author,
- * so this cannot use the trust of the author.
+ * An issue from an automated input: the Factory GitHub App filed it. The
+ * automated inputs are the only code that files issues as the app, through
+ * fileFinding. Factory does not trust the app as an author, so this cannot use
+ * the trust of the author.
  */
-export function isAutomatedWorkItem(workItem: { labels: readonly string[]; author: string | null }, login: string): boolean {
-  return workItem.author === login && workItem.labels.some(label => AUTOMATED_SOURCE_LABELS.includes(label));
+export function isAutomatedWorkItem(workItem: { author: string | null }, login: string): boolean {
+  return workItem.author === login;
 }
 
 const LEARNING_RULE =

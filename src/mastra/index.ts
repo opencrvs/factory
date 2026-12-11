@@ -25,7 +25,7 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
-import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL, AUTOMATED_SOURCE_LABELS } from './boards/automations';
+import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL } from './boards/automations';
 import { mainBoard } from './boards/main';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
@@ -144,13 +144,10 @@ const github = new GithubIntegration({
  */
 const findingStore = new PgFindingStore({ connectionString: databaseUrl });
 await findingStore.migrate();
+const findingsRepository = parseRepositoryRef(process.env.FACTORY_FINDINGS_REPOSITORY, { owner: 'opencrvs', repo: 'opencrvs-core' });
 const fileFinding = createFileFindingTool({
   store: findingStore,
-  github: githubAppFindings(
-    github,
-    parseRepositoryRef(process.env.FACTORY_FINDINGS_REPOSITORY, { owner: 'opencrvs', repo: 'opencrvs-core' }),
-    parseProjectRef(process.env.FACTORY_ISSUE_PROJECT),
-  ),
+  github: githubAppFindings(github, findingsRepository, parseProjectRef(process.env.FACTORY_ISSUE_PROJECT)),
   // 0 stops new issues. Comments on open issues continue.
   dailyLimit: countEnv('FACTORY_FINDINGS_DAILY_LIMIT', DEFAULT_DAILY_LIMIT),
 });
@@ -213,7 +210,12 @@ export const factory = new MastraFactory({
       github: githubAppLabels(github),
       boardKey: AUTOMATIONS_BOARD_KEY,
       appLogin: factoryAppLogin,
-      sourceLabels: AUTOMATED_SOURCE_LABELS,
+      // The findings table knows the input of each issue that fileFinding filed.
+      sources: async issues => {
+        const ofRepository = issues.filter(issue => `${issue.owner}/${issue.repo}`.toLowerCase() === `${findingsRepository.owner}/${findingsRepository.repo}`.toLowerCase());
+        const byNumber = await findingStore.sourcesOfIssues(ofRepository.map(issue => issue.number));
+        return new Map(ofRepository.flatMap(issue => (byNumber.has(issue.number) ? [[`${issue.owner}/${issue.repo}#${issue.number}`, byNumber.get(issue.number)!]] : [])));
+      },
       startLabel: START_LABEL,
       maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 1, 1),
       off: parseInputsOff(process.env.FACTORY_INPUTS_OFF),

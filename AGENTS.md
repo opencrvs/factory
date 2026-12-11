@@ -27,6 +27,7 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - Factory finds the pull request loop of a board by what its phases declare, not by the key `work`: the review phase is in the `review` context and grants `factory_review_source`. The intake routes for issue status events apply only to the cards on their own board.
 - The skills of our own stages are folders in `src/mastra/factory-skills/`. A skill that a person edits in Settings › Skills takes precedence over the code. `GET /web/factory/skills?projectId=<project id>` returns the skills with the edits of that project.
 - On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
+- The issues of the automated inputs have no `source:` or `kind:` labels. The intake routes find them by their author, the input gate reads their source from the findings table, and the agents read their kind in the section `## Source` of the body. Factory cannot read the fields of a GitHub Project.
 
 ## The GitHub App
 

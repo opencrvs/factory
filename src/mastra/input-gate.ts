@@ -28,6 +28,8 @@ export interface GateCard {
   hasOpenPullRequest: boolean;
   issue: IssueRef | null;
   createdAt: Date;
+  /** The input that filed the issue, from the findings table. Null when the table has no row for it. */
+  source?: string | null;
 }
 
 export interface GateOptions {
@@ -35,8 +37,6 @@ export interface GateOptions {
   boardKey: string;
   /** The issue author of the Factory GitHub App, for example `opencrvs-factory[bot]`. */
   appLogin: string;
-  /** The `source:` labels of the inputs, for example `source:flaky-e2e`. */
-  sourceLabels: string[];
   /** The label that sends a waiting card to Triage. An intake route reads it. */
   startLabel: string;
   /** The most active cards of one source at the same time. */
@@ -65,12 +65,10 @@ export interface GateStart {
 export function cardsToStart(cards: readonly GateCard[], options: GateOptions, recentlyStarted: ReadonlySet<string> = new Set()): GateStart[] {
   if (options.off.has('all')) return [];
   const starts: GateStart[] = [];
-  for (const source of options.sourceLabels) {
-    if (options.off.has(source.replace(/^source:/, ''))) continue;
-    const mine = cards.filter(
-      card =>
-        card.board === options.boardKey && card.issue && card.state === 'open' && card.author === options.appLogin && card.labels.includes(source),
-    );
+  const ours = cards.filter(card => card.board === options.boardKey && card.issue && card.state === 'open' && card.author === options.appLogin && card.source);
+  for (const source of [...new Set(ours.map(card => card.source!))].sort()) {
+    if (options.off.has(source)) continue;
+    const mine = ours.filter(card => card.source === source);
     const waitsForRoute = (card: GateCard) =>
       card.phase === 'intake' &&
       (card.labels.includes(options.startLabel) || recentlyStarted.has(issueName(card.issue!))) &&
@@ -90,7 +88,7 @@ export function cardsToStart(cards: readonly GateCard[], options: GateOptions, r
   return starts;
 }
 
-/** Reads a Factory card. The Card type of `@mastra/factory` is not a public API, so an upgrade can change it. */
+/** Reads a Factory card. The Card type of `@mastra/factory` is not a public API, so an upgrade can change it. The sweep adds the source. */
 export function inputGateCard(card: {
   board: string | null;
   stages: readonly string[];
@@ -132,6 +130,8 @@ export interface GateCardSource {
 
 export interface InputGateOptions extends GateOptions {
   github: GateGithub;
+  /** The input that filed each issue, by `owner/repo#number`, from the findings table. */
+  sources: (issues: readonly IssueRef[]) => Promise<ReadonlyMap<string, string>>;
   intervalMs?: number;
   /** For tests. */
   now?: () => number;
@@ -169,8 +169,8 @@ export class InputGateIntegration implements FactoryIntegration {
   }
 
   diagnostics(): Record<string, unknown> {
-    const { boardKey, appLogin, sourceLabels, startLabel, maxActive, off } = this.#options;
-    return { configured: true, boardKey, appLogin, sourceLabels, startLabel, maxActive, off: [...off] };
+    const { boardKey, appLogin, startLabel, maxActive, off } = this.#options;
+    return { configured: true, boardKey, appLogin, startLabel, maxActive, off: [...off] };
   }
 }
 
@@ -192,7 +192,8 @@ export function createGateSweep(options: InputGateOptions & { cards: GateCardSou
         if (!kept || card.phaseHistory.length > kept.phaseHistory.length) byIssue.set(name, card);
       }
     }
-    const cards = [...byIssue.values()];
+    const sources = await options.sources([...byIssue.values()].filter(card => card.author === options.appLogin).map(card => card.issue!));
+    const cards = [...byIssue.values()].map(card => ({ ...card, source: sources.get(issueName(card.issue!)) ?? null }));
     const started: string[] = [];
     for (const { source, issue } of cardsToStart(cards, options, new Set(recent.keys()))) {
       const name = issueName(issue);

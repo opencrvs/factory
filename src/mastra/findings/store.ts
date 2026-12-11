@@ -118,6 +118,16 @@ export class PgFindingStore implements FindingStore {
     await this.#pool.end();
   }
 
+  /** The input that filed each of these issues of the findings repository, by issue number. */
+  async sourcesOfIssues(issueNumbers: readonly number[]): Promise<Map<number, string>> {
+    if (issueNumbers.length === 0) return new Map();
+    const { rows } = await this.#pool.query<{ issue_number: number; source: string }>(
+      `SELECT issue_number, source FROM ${FINDINGS_TABLE} WHERE issue_number = ANY($1::int[])`,
+      [issueNumbers],
+    );
+    return new Map(rows.map(row => [row.issue_number, row.source]));
+  }
+
   async claim<T>(key: { fingerprint: string; source: string; kind: FindingKind }, work: (claimed: ClaimedFinding) => Promise<T>): Promise<T> {
     const client = await this.#pool.connect();
     try {

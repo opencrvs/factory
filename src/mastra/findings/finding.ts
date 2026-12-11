@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 /**
- * The kinds of finding. Each kind is a `kind:<kind>` label in the repository,
- * and the intake rules of the board read it.
+ * The kinds of finding. The section "Source" of the issue body gives the
+ * kind, and the Triage and Root cause stages read it there.
  */
 export const FINDING_KINDS = ['bug', 'perf', 'flaky'] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
@@ -21,8 +21,8 @@ export const findingInputSchema = z.object({
     .string()
     .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use lowercase words with hyphens, for example flaky-e2e.')
     .max(40)
-    .describe('The input that found the problem, for example flaky-e2e. The issue gets the label source:<source>.'),
-  kind: z.enum(FINDING_KINDS).describe('The issue gets the label kind:<kind>.'),
+    .describe('The input that found the problem, for example flaky-e2e. The project field Source of the issue gets it.'),
+  kind: z.enum(FINDING_KINDS).describe('The section "Source" of the issue body gives it.'),
   fingerprint: z
     .string()
     .trim()
@@ -43,9 +43,13 @@ export const findingInputSchema = z.object({
 
 export type FindingInput = z.output<typeof findingInputSchema>;
 
-/** The labels of a new issue for the finding. */
-export function findingLabels(finding: Pick<FindingInput, 'source' | 'kind'>, regression = false): string[] {
-  return [`source:${finding.source}`, `kind:${finding.kind}`, ...(regression ? [REGRESSION_LABEL] : [])];
+/**
+ * The labels of a new issue for the finding. Only a regression gets one. The
+ * routes find the issues of the inputs by their author, the Factory GitHub
+ * App, and the input gate reads the source from the findings table.
+ */
+export function findingLabels(regression: boolean): string[] {
+  return regression ? [REGRESSION_LABEL] : [];
 }
 
 /**

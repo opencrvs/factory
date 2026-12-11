@@ -96,9 +96,9 @@ describe('the Automations board', () => {
 });
 
 describe('isAutomatedWorkItem', () => {
-  test('is true only for an issue of the Factory app with a source: label', () => {
-    assert.equal(isAutomatedWorkItem({ labels: ['source:flaky-e2e', 'kind:flaky'], author: LOGIN }, LOGIN), true);
-    assert.equal(isAutomatedWorkItem({ labels: ['source:flaky-e2e'], author: 'riku' }, LOGIN), false);
-    assert.equal(isAutomatedWorkItem({ labels: ['bug'], author: LOGIN }, LOGIN), false);
+  test('is true only for an issue that the Factory app filed', () => {
+    assert.equal(isAutomatedWorkItem({ author: LOGIN }, LOGIN), true);
+    assert.equal(isAutomatedWorkItem({ author: 'riku' }, LOGIN), false);
+    assert.equal(isAutomatedWorkItem({ author: null }, LOGIN), false);
   });
 });

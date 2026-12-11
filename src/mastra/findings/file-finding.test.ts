@@ -27,17 +27,17 @@ async function fileAndSet(state: 'open' | 'closed'): Promise<number> {
 }
 
 describe('fileFinding', () => {
-  test('files a new issue with the shared body, the labels and the project fields when no issue has the fingerprint', async () => {
+  test('files a new issue with the shared body, no label and the project field Source when no issue has the fingerprint', async () => {
     const result = await file();
 
     assert.equal(result.action, 'created');
     const issue = github.issues.get(result.issueNumber!);
     assert.ok(issue);
     assert.equal(issue.title, 'Flaky E2E test: declaration is sent for approval');
-    assert.deepEqual(issue.labels, ['source:flaky-e2e', 'kind:flaky']);
+    assert.deepEqual(issue.labels, []);
     assert.match(issue.body, /## Summary[\s\S]*## Source[\s\S]*## Evidence[\s\S]*## Reproduction[\s\S]*## Fingerprint/);
     assert.deepEqual(github.projectItems, [
-      { issueNodeId: `I_${result.issueNumber}`, textFields: { Source: 'flaky-e2e', Reproduction: flakyFinding().reproduction } },
+      { issueNodeId: `I_${result.issueNumber}`, textFields: { Source: 'flaky-e2e' } },
     ]);
     assert.equal(result.issueUrl, issue.url);
     assert.equal(store.rows.get(flakyFinding().fingerprint)?.issueNumber, result.issueNumber);
@@ -66,7 +66,7 @@ describe('fileFinding', () => {
     assert.equal(result.action, 'regression');
     assert.notEqual(result.issueNumber, oldNumber);
     const issue = github.issues.get(result.issueNumber!);
-    assert.deepEqual(issue?.labels, ['source:flaky-e2e', 'kind:flaky', 'regression']);
+    assert.deepEqual(issue?.labels, ['regression']);
     assert.match(issue?.body ?? '', new RegExp(`The earlier issue, \\[#${oldNumber}\\]\\(https://github.com/opencrvs/opencrvs-core/issues/${oldNumber}\\), is closed`));
     assert.equal(store.rows.get(flakyFinding().fingerprint)?.issueNumber, result.issueNumber);
   });

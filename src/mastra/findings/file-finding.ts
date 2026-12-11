@@ -55,7 +55,7 @@ export function createFileFindingTool(options: FileFindingOptions) {
  * - an open issue has the fingerprint: comments on it with the new evidence,
  * - only a closed issue has it: files a new issue with the `regression`
  *   label and a link to the closed issue,
- * - no issue has it: files a new issue with the labels and the project fields.
+ * - no issue has it: files a new issue with the shared body and the project field Source.
  *
  * Above the daily limit of the source, it files no new issue. In a dry run,
  * it reads GitHub but changes nothing there. It always writes what it did, or
@@ -109,7 +109,7 @@ export async function fileFinding(options: FileFindingOptions, finding: FindingI
     const issue = await github.createIssue({
       title: finding.title,
       body: renderFindingBody(finding, previous),
-      labels: findingLabels(finding, Boolean(previous)),
+      labels: findingLabels(Boolean(previous)),
     });
     // The issue exists now. A failure from here must not stop the record, or the next call files the problem again.
     const fields = await addToProject(github, issue.nodeId, finding);
@@ -126,10 +126,10 @@ export async function fileFinding(options: FileFindingOptions, finding: FindingI
   return result;
 }
 
-/** Sets the Source and Reproduction fields. Returns a note for the message. */
+/** Sets the Source field. The body has the reproduction, so the project needs no copy of it. Returns a note for the message. */
 async function addToProject(github: FindingGithub, issueNodeId: string, finding: FindingInput): Promise<string> {
   try {
-    const set = await github.addToProject(issueNodeId, { Source: finding.source, Reproduction: finding.reproduction });
+    const set = await github.addToProject(issueNodeId, { Source: finding.source });
     return set.length > 0 ? ` Set the project fields ${set.join(' and ')}.` : '';
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

@@ -115,6 +115,17 @@ describe(
       assert.equal(github.issues.size, 5);
     });
 
+    test('gives the source of each issue that fileFinding filed', async () => {
+      // Its own issue numbers, so that the rows of the other tests do not match.
+      const github = new FakeGithub(50_000);
+      const created = await fileFinding({ store, github, now: () => now }, flakyFinding({ source: 'sources-test', fingerprint: 'sources.spec.ts › a test' }));
+
+      const sources = await store.sourcesOfIssues([created.issueNumber!, 999_999]);
+
+      assert.deepEqual([...sources], [[created.issueNumber, 'sources-test']]);
+      assert.deepEqual([...(await store.sourcesOfIssues([]))], []);
+    });
+
     test('writes nothing when the work fails', async () => {
       const fingerprint = 'fails.spec.ts › a test';
 

@@ -32,7 +32,12 @@ export class FakeGithub implements FindingGithub {
   createError: Error | undefined;
   /** Waits this long in createIssue, so that calls at the same time overlap. */
   createDelayMs = 0;
-  #nextNumber = 100;
+  #nextNumber: number;
+
+  /** `firstNumber` is the number of the first issue that the fake files. */
+  constructor(firstNumber = 100) {
+    this.#nextNumber = firstNumber;
+  }
 
   /** Adds an issue that a person or an earlier run filed. */
   addIssue(number: number, state: FoundIssue['state']): FoundIssue {
