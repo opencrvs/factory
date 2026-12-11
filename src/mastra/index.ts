@@ -25,7 +25,8 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
-import { appLogin, AUTOMATED_SOURCE_LABELS, mainBoard, START_LABEL } from './boards/main';
+import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL, AUTOMATED_SOURCE_LABELS } from './boards/automations';
+import { mainBoard } from './boards/main';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
@@ -201,18 +202,20 @@ export const factory = new MastraFactory({
       githubLogins: parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS),
       workosApiKey: requiredEnv('WORKOS_API_KEY'),
       // claude-review picks the reviewers of the pull requests of automated cards.
-      isAutomated: workItem => workItem.author === factoryAppLogin && workItem.labels.some(label => AUTOMATED_SOURCE_LABELS.includes(label)),
+      isAutomated: workItem => isAutomatedWorkItem(workItem, factoryAppLogin),
     }),
     ...issueStatusIntegrations(),
-    // Holds the cards of the automated inputs in Intake while an input has
-    // FACTORY_INPUT_MAX_ACTIVE cards in the working stages (see input-gate.ts).
+    // Holds the cards of the automated inputs in Intake of the Automations
+    // board while an input has FACTORY_INPUT_MAX_ACTIVE active cards: in a
+    // working stage, or with an open pull request (see input-gate.ts).
     // FACTORY_INPUTS_OFF names the inputs that are off, such as `flaky-e2e`, or `all`.
     new InputGateIntegration({
       github: githubAppLabels(github),
+      boardKey: AUTOMATIONS_BOARD_KEY,
       appLogin: factoryAppLogin,
       sourceLabels: AUTOMATED_SOURCE_LABELS,
       startLabel: START_LABEL,
-      maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 3, 1),
+      maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 1, 1),
       off: parseInputsOff(process.env.FACTORY_INPUTS_OFF),
     }),
     // Gives each open Factory pull request in opencrvs-core the label
@@ -245,10 +248,11 @@ export const factory = new MastraFactory({
 
 const preparedArgs = await factory.prepare();
 
-// The Main board, with Triage, Root cause and Needs a person (see boards/main.ts).
-// It replaces the board in every project at each start, so edits to the Meta
-// board in the Factory UI are lost at the next start.
-await factory.upsertBoard(mainBoard(factoryAppLogin), { projects: 'all' });
+// The Main board for the issues of people, and the Automations board for the
+// issues of the automated inputs (see boards/). Each start writes them into
+// every project, so edits to them in the Factory UI are lost at the next start.
+await factory.upsertBoard(mainBoard(), { projects: 'all' });
+await factory.upsertBoard(automationsBoard(), { projects: 'all' });
 
 // Construct the server-owned Mastra HERE so the `new Mastra(...)` literal lives
 // in the entry file (see module docs). `prepare()` returns the constructor args

@@ -10,7 +10,7 @@ const DEFAULT_INTERVAL_MS = 5 * 60_000;
 /** A label that the gate added shows on the card only after the webhook. Until then, the card counts as started. */
 const RECENT_START_MS = 30 * 60_000;
 
-/** The phases where a card of a source takes a place. Needs a person, Intake and the end phases do not. */
+/** The phases where a card of a source takes a place. A card with an open pull request also takes one, in any phase. */
 export const ACTIVE_PHASES = ['triage', 'root-cause', 'planning', 'execute', 'pr-review'];
 
 /** The parts of a card that the gate reads. inputGateCard() reads them from a Factory card. */
@@ -24,18 +24,22 @@ export interface GateCard {
   author: string | null;
   /** `open` or `closed` for a GitHub issue. */
   state: string | null;
+  /** The card has an open pull request. */
+  hasOpenPullRequest: boolean;
   issue: IssueRef | null;
   createdAt: Date;
 }
 
 export interface GateOptions {
+  /** The board of the cards of the automated inputs. */
+  boardKey: string;
   /** The issue author of the Factory GitHub App, for example `opencrvs-factory[bot]`. */
   appLogin: string;
   /** The `source:` labels of the inputs, for example `source:flaky-e2e`. */
   sourceLabels: string[];
   /** The label that sends a waiting card to Triage. An intake route reads it. */
   startLabel: string;
-  /** The most cards of one source in the active phases at the same time. */
+  /** The most active cards of one source at the same time. */
   maxActive: number;
   /** The inputs that are off, by name (`flaky-e2e`), or `all`. Their cards stay in Intake. */
   off: ReadonlySet<string>;
@@ -48,9 +52,11 @@ export interface GateStart {
 
 /**
  * The cards that the gate starts now: for each source that is on, the oldest
- * cards that wait in Intake, until the source has `maxActive` cards in the
- * active phases. A card counts when the Factory app filed its issue, the
- * issue is open, and it is on the Main board (`work`).
+ * cards that wait in Intake, until the source has `maxActive` active cards. A
+ * card is active in the active phases, and in any phase while it has an open
+ * pull request, Needs a person too, so that the team gets at most
+ * `maxActive` open pull requests of each source. A card counts when the
+ * Factory app filed its issue, the issue is open, and it is on `boardKey`.
  *
  * A card in Intake that has the start label and was never in another phase
  * counts as active: the intake route did not move it yet. A card that came
@@ -63,13 +69,13 @@ export function cardsToStart(cards: readonly GateCard[], options: GateOptions, r
     if (options.off.has(source.replace(/^source:/, ''))) continue;
     const mine = cards.filter(
       card =>
-        card.board === 'work' && card.issue && card.state === 'open' && card.author === options.appLogin && card.labels.includes(source),
+        card.board === options.boardKey && card.issue && card.state === 'open' && card.author === options.appLogin && card.labels.includes(source),
     );
     const waitsForRoute = (card: GateCard) =>
       card.phase === 'intake' &&
       (card.labels.includes(options.startLabel) || recentlyStarted.has(issueName(card.issue!))) &&
       card.phaseHistory.every(phase => phase === 'intake');
-    const active = mine.filter(card => ACTIVE_PHASES.includes(card.phase ?? '') || waitsForRoute(card)).length;
+    const active = mine.filter(card => ACTIVE_PHASES.includes(card.phase ?? '') || card.hasOpenPullRequest || waitsForRoute(card)).length;
     const waiting = mine
       .filter(
         card =>
@@ -89,7 +95,15 @@ export function inputGateCard(card: {
   board: string | null;
   stages: readonly string[];
   stageHistory: ReadonlyArray<{ stage: string }>;
-  workItem: { labels: string[]; author: string | null; state: string | null; url: string | null; createdAt: Date | string };
+  workItem: {
+    labels: string[];
+    author: string | null;
+    state: string | null;
+    url: string | null;
+    createdAt: Date | string;
+    /** The issue and each pull request that is attached to the card. */
+    sources?: ReadonlyArray<{ sourceType: string; state: string | null }>;
+  };
 }): GateCard {
   const [, owner, repo, number] = ISSUE_URL.exec(card.workItem.url ?? '') ?? [];
   return {
@@ -99,6 +113,7 @@ export function inputGateCard(card: {
     labels: card.workItem.labels,
     author: card.workItem.author,
     state: card.workItem.state,
+    hasOpenPullRequest: (card.workItem.sources ?? []).some(source => /pull.?request/i.test(source.sourceType) && source.state === 'open'),
     issue: owner && repo && number ? { owner, repo, number: Number(number) } : null,
     createdAt: new Date(card.workItem.createdAt),
   };
@@ -154,8 +169,8 @@ export class InputGateIntegration implements FactoryIntegration {
   }
 
   diagnostics(): Record<string, unknown> {
-    const { appLogin, sourceLabels, startLabel, maxActive, off } = this.#options;
-    return { configured: true, appLogin, sourceLabels, startLabel, maxActive, off: [...off] };
+    const { boardKey, appLogin, sourceLabels, startLabel, maxActive, off } = this.#options;
+    return { configured: true, boardKey, appLogin, sourceLabels, startLabel, maxActive, off: [...off] };
   }
 }
 

@@ -5,6 +5,7 @@ import { cardsToStart, createGateSweep, inputGateCard, parseInputsOff, type Gate
 
 const APP = 'opencrvs-factory[bot]';
 const OPTIONS: GateOptions = {
+  boardKey: 'automations',
   appLogin: APP,
   sourceLabels: ['source:flaky-e2e', 'source:perf-budget'],
   startLabel: 'factory:start',
@@ -17,12 +18,13 @@ let nextNumber = 1;
 function card(overrides: Partial<GateCard> & { phase?: string } = {}): GateCard {
   const number = nextNumber++;
   return {
-    board: 'work',
+    board: 'automations',
     phase: 'intake',
     phaseHistory: [overrides.phase ?? 'intake'],
     labels: ['source:flaky-e2e', 'kind:flaky'],
     author: APP,
     state: 'open',
+    hasOpenPullRequest: false,
     issue: { owner: 'opencrvs', repo: 'opencrvs-core', number },
     createdAt: new Date(Date.UTC(2026, 11, 1, 0, number)),
     ...overrides,
@@ -63,6 +65,14 @@ describe('cardsToStart', () => {
     assert.deepEqual(started(cards), [cards[3]!.issue!.number]);
   });
 
+  test('counts a card with an open pull request in any phase, also Needs a person', () => {
+    const withPullRequest = card({ phase: 'needs-person', phaseHistory: ['intake', 'triage', 'execute', 'needs-person'], hasOpenPullRequest: true });
+    const waiting = card();
+
+    assert.deepEqual(started([withPullRequest, waiting], { maxActive: 1 }), []);
+    assert.deepEqual(started([{ ...withPullRequest, hasOpenPullRequest: false }, waiting], { maxActive: 1 }), [waiting.issue!.number]);
+  });
+
   test('a card that came back to Intake is not started again', () => {
     const back = card({ phase: 'intake', labels: ['source:flaky-e2e'], phaseHistory: ['intake', 'triage', 'intake'] });
 
@@ -80,7 +90,7 @@ describe('cardsToStart', () => {
   });
 
   test('ignores cards that a person filed, closed issues and cards on other boards', () => {
-    const cards = [card({ author: 'riku' }), card({ state: 'closed' }), card({ board: 'performance-tracking' })];
+    const cards = [card({ author: 'riku' }), card({ state: 'closed' }), card({ board: 'performance-tracking' }), card({ board: 'work' })];
 
     assert.deepEqual(started(cards), []);
   });
@@ -94,9 +104,9 @@ describe('cardsToStart', () => {
 });
 
 describe('inputGateCard', () => {
-  test('reads the phase, the history and the issue of a Factory card', () => {
+  test('reads the phase, the history, the issue and an open pull request of a Factory card', () => {
     const gateCard = inputGateCard({
-      board: 'work',
+      board: 'automations',
       stages: ['intake'],
       stageHistory: [{ stage: 'intake' }],
       workItem: {
@@ -105,10 +115,22 @@ describe('inputGateCard', () => {
         state: 'open',
         url: 'https://github.com/opencrvs/opencrvs-core/issues/123',
         createdAt: '2026-12-01T00:00:00Z',
+        sources: [
+          { sourceType: 'issue', state: 'open' },
+          { sourceType: 'pull-request', state: 'open' },
+        ],
       },
+    });
+    const merged = inputGateCard({
+      board: 'automations',
+      stages: ['done'],
+      stageHistory: [],
+      workItem: { labels: [], author: APP, state: 'closed', url: null, createdAt: new Date(), sources: [{ sourceType: 'pull-request', state: 'merged' }] },
     });
 
     assert.deepEqual(gateCard.issue, { owner: 'opencrvs', repo: 'opencrvs-core', number: 123 });
+    assert.equal(gateCard.hasOpenPullRequest, true);
+    assert.equal(merged.hasOpenPullRequest, false);
     assert.equal(gateCard.phase, 'intake');
     assert.deepEqual(gateCard.phaseHistory, ['intake']);
   });
@@ -131,7 +153,7 @@ describe('the gate sweep', () => {
       projects: async () => [{ id: 'p1', orgId: 'o1' }],
       cards: async () =>
         issueNumbers.map(number => ({
-          board: 'work',
+          board: 'automations',
           stages: ['intake'],
           stageHistory: [{ stage: 'intake' }],
           workItem: {
