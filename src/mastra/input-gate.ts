@@ -9,6 +9,13 @@ const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/
 const DEFAULT_INTERVAL_MS = 5 * 60_000;
 /** A label that the gate added shows on the card only after the webhook. Until then, the card counts as started. */
 const RECENT_START_MS = 30 * 60_000;
+/**
+ * A card that has the start label and still waits in Intake after this time
+ * did not get its label event, for example because the server restarted when
+ * GitHub sent it. The gate then removes the label and adds it again, so that
+ * GitHub sends the event again and the intake route moves the card.
+ */
+const RESEND_AFTER_MS = 10 * 60_000;
 
 /** The phases where a card of a source takes a place. A card with an open pull request also takes one, in any phase. */
 export const ACTIVE_PHASES = ['triage', 'root-cause', 'planning', 'execute', 'pr-review'];
@@ -124,6 +131,8 @@ export function inputGateCard(card: {
 /** What the gate does on GitHub. githubAppLabels() does it as the Factory GitHub App. */
 export interface GateGithub {
   addLabel(issue: IssueRef, label: string): Promise<void>;
+  /** Does nothing when the issue does not have the label. */
+  removeLabel(issue: IssueRef, label: string): Promise<void>;
 }
 
 /** The cards of every project. Factory gives them to workers as `runtime.keptCards`. */
@@ -182,6 +191,8 @@ export class InputGateIntegration implements FactoryIntegration {
 export function createGateSweep(options: InputGateOptions & { cards: GateCardSource }): () => Promise<string[]> {
   const now = options.now ?? Date.now;
   const recent = new Map<string, number>();
+  /** When the gate first saw each card that has the start label but waits in Intake. */
+  const waitingSince = new Map<string, number>();
   return async () => {
     for (const [name, at] of recent) if (at < now() - RECENT_START_MS) recent.delete(name);
     // Another project, even in another organization, can sync the same
@@ -200,6 +211,35 @@ export function createGateSweep(options: InputGateOptions & { cards: GateCardSou
     const sources = await options.sources(ours.map(card => card.issue!));
     const cards = ours.map(card => ({ ...card, source: sources.get(issueName(card.issue!)) ?? null }));
     const started: string[] = [];
+
+    const stuck = cards.filter(
+      card =>
+        card.source &&
+        !options.off.has('all') &&
+        !options.off.has(card.source) &&
+        card.state === 'open' &&
+        card.phase === 'intake' &&
+        card.labels.includes(options.startLabel) &&
+        card.phaseHistory.every(phase => phase === 'intake'),
+    );
+    const stuckNames = new Set(stuck.map(card => issueName(card.issue!)));
+    for (const name of waitingSince.keys()) if (!stuckNames.has(name)) waitingSince.delete(name);
+    for (const card of stuck) {
+      const name = issueName(card.issue!);
+      const since = waitingSince.get(name) ?? now();
+      waitingSince.set(name, since);
+      if (now() - since < RESEND_AFTER_MS) continue;
+      try {
+        await options.github.removeLabel(card.issue!, options.startLabel);
+        await options.github.addLabel(card.issue!, options.startLabel);
+        waitingSince.set(name, now());
+        started.push(name);
+        console.info(`[input-gate] ${name} still waits in Intake with ${options.startLabel}, so the gate added the label again to send the event again.`);
+      } catch (error) {
+        console.warn(`[input-gate] Could not add ${options.startLabel} again to ${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
     for (const { source, issue } of cardsToStart(cards, options, new Set(recent.keys()))) {
       const name = issueName(issue);
       try {
@@ -289,6 +329,16 @@ export function githubAppLabels(app: Pick<GithubIntegration, 'getAppOctokit' | '
       const { data } = await app.getAppOctokit().rest.apps.getOrgInstallation({ org: issue.owner });
       const octokit = await app.getInstallationOctokit(data.id);
       await octokit.rest.issues.addLabels({ owner: issue.owner, repo: issue.repo, issue_number: issue.number, labels: [label] });
+    },
+    async removeLabel(issue, label) {
+      const { data } = await app.getAppOctokit().rest.apps.getOrgInstallation({ org: issue.owner });
+      const octokit = await app.getInstallationOctokit(data.id);
+      try {
+        await octokit.rest.issues.removeLabel({ owner: issue.owner, repo: issue.repo, issue_number: issue.number, name: label });
+      } catch (error) {
+        // 404: the issue does not have the label.
+        if ((error as { status?: number }).status !== 404) throw error;
+      }
     },
   };
 }

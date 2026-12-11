@@ -180,7 +180,7 @@ describe('the gate sweep', () => {
       sources: allFlaky,
       maxActive: 2,
       cards: source([1, 2, 3, 4]),
-      github: { addLabel: async (issue, label) => void labelled.push(`${issue.number} ${label}`) },
+      github: { addLabel: async (issue, label) => void labelled.push(`${issue.number} ${label}`), removeLabel: async () => {} },
       now: () => time,
     });
 
@@ -208,7 +208,7 @@ describe('the gate sweep', () => {
       sources: allFlaky,
       maxActive: 2,
       cards: twice,
-      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`), removeLabel: async () => {} },
     });
 
     assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1', 'opencrvs/opencrvs-core#2']);
@@ -230,11 +230,48 @@ describe('the gate sweep', () => {
       ...OPTIONS,
       sources: allFlaky,
       cards: two,
-      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`), removeLabel: async () => {} },
     });
 
     assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1']);
     assert.deepEqual(labelled, ['1']);
+  });
+
+  test('adds the label again to a card that still waits in Intake with it after 10 minutes', async () => {
+    const calls: string[] = [];
+    let time = 0;
+    let withLabel = true;
+    const cards: GateCardSource = {
+      projects: async () => [{ id: 'p1', orgId: 'o1' }],
+      cards: async () =>
+        (await source([1]).cards({ orgId: 'o1', factoryProjectId: 'p1' })).map(card => ({
+          ...card,
+          workItem: { ...card.workItem, labels: withLabel ? ['factory:start'] : [] },
+        })),
+    };
+    const sweep = createGateSweep({
+      ...OPTIONS,
+      sources: allFlaky,
+      cards,
+      github: {
+        addLabel: async (issue, label) => void calls.push(`add ${issue.number} ${label}`),
+        removeLabel: async (issue, label) => void calls.push(`remove ${issue.number} ${label}`),
+      },
+      now: () => time,
+    });
+
+    assert.deepEqual(await sweep(), []);
+    time = 9 * 60_000;
+    assert.deepEqual(await sweep(), [], 'it waits 10 minutes');
+    time = 10 * 60_000;
+    assert.deepEqual(await sweep(), ['opencrvs/opencrvs-core#1']);
+    assert.deepEqual(calls, ['remove 1 factory:start', 'add 1 factory:start']);
+    time = 15 * 60_000;
+    assert.deepEqual(await sweep(), [], 'the next try is 10 minutes after the last one');
+    withLabel = false;
+    time = 30 * 60_000;
+    await sweep();
+    assert.equal(calls.filter(call => call.startsWith('remove')).length, 1, 'a card that moved on is forgotten');
   });
 
   test('starts no card whose issue the findings table does not know', async () => {
@@ -243,7 +280,7 @@ describe('the gate sweep', () => {
       ...OPTIONS,
       sources: async () => new Map(),
       cards: source([1]),
-      github: { addLabel: async issue => void labelled.push(`${issue.number}`) },
+      github: { addLabel: async issue => void labelled.push(`${issue.number}`), removeLabel: async () => {} },
     });
 
     assert.deepEqual(await sweep(), []);
@@ -259,6 +296,7 @@ describe('the gate sweep', () => {
         addLabel: async issue => {
           if (issue.number === 1) throw new Error('Not Found');
         },
+        removeLabel: async () => {},
       },
     });
 
