@@ -77,6 +77,9 @@ describe('the Meta board', () => {
       assert.ok(text.length <= 1000, `${key} has ${text.length} characters`);
       assert.match(text, /Learning rule/, key);
       assert.equal(phase(key).runner?.instructions, text, key);
+      for (const [, skill] of text.matchAll(/load the ([a-z0-9-]+) skill/gi)) {
+        assert.ok(existsSync(join(import.meta.dirname, '..', 'factory-skills', skill!, 'SKILL.md')), `${key} loads ${skill}`);
+      }
     }
   });
 

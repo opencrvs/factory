@@ -30,6 +30,8 @@ import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-find
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
 import { InputGateIntegration, githubAppLabels, parseInputsOff } from './input-gate';
+import { githubAppReviewLevel, ReviewLevelIntegration } from './review-level/review-level';
+import { CORE_RISK_MAP, REQUIRED_SECTIONS } from './review-level/risk-map';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -212,6 +214,15 @@ export const factory = new MastraFactory({
       startLabel: START_LABEL,
       maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 3, 1),
       off: parseInputsOff(process.env.FACTORY_INPUTS_OFF),
+    }),
+    // Gives each open Factory pull request in opencrvs-core the label
+    // review:proof, review:marked or review:full, and the commit status
+    // "Review level" when the GitHub App may write statuses (see review-level/).
+    new ReviewLevelIntegration({
+      github: githubAppReviewLevel(github, { owner: 'opencrvs', repo: 'opencrvs-core' }),
+      appLogin: factoryAppLogin,
+      map: CORE_RISK_MAP,
+      sections: REQUIRED_SECTIONS,
     }),
   ],
   // Runs agent commands on this machine as the server user, under

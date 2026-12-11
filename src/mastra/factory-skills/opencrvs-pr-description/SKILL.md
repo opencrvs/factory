@@ -1,0 +1,90 @@
+---
+name: opencrvs-pr-description
+description: Write the description of a pull request of the OpenCRVS factory in opencrvs-core. It gives the review level, the proof and the other parts that a reviewer needs to decide from the description alone.
+---
+
+# The description of a factory pull request in opencrvs-core
+
+The goal: in most cases, a reviewer decides from the description alone. The description also says clearly when a person must read the code.
+
+No person approves the draft. Post it when it is ready. Write in Simplified Technical English: short sentences, active voice and common words.
+
+## The review level
+
+The first line gives the review level and the reason in one line, for example:
+
+`Review level: `review:marked`. AGENTS.md gets a new fact about the E2E environment.`
+
+| Level           | When                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `review:proof`  | All the proofs are there and no changed file is in an area below.                          |
+| `review:marked` | A changed file is in an area of the level `review:marked`, and in no `review:full` area.   |
+| `review:full`   | A changed file is in a `review:full` area, a proof is missing, or the diff is too large.   |
+
+The areas:
+
+- `review:full`, **Database migrations and schema:** `packages/migration/`, `packages/toolkit/src/migrations/`, and the `schema` folders of `packages/events/src/storage/postgres/`.
+- `review:full`, **How records are stored and indexed:** `packages/events/src/storage/`, `packages/events/src/service/indexing/`, `packages/events/src/service/deduplication/`.
+- `review:full`, **Authentication, scopes and request signing:** `packages/auth/`, `packages/events/src/service/auth/`, each `scopes.ts` in `packages/commons/src/`, `packages/commons/src/request-signing/`, `packages/toolkit/src/scopes/`.
+- `review:full`, **The public API of @opencrvs/toolkit:** `packages/toolkit/src/`, `packages/toolkit/package.json`.
+- `review:full`, **Dependencies:** each `package.json`, `pnpm-lock.yaml`.
+- `review:full`, **Infrastructure:** `charts/`, each `Dockerfile`, `docker-compose*.yml`.
+- `review:full`, **CI and the merge gates:** `.github/workflows/`, `.github/scripts/`.
+- `review:marked`, **Context files for agents:** each `AGENTS.md` and `CLAUDE.md`, `CONTEXT.md`, `docs/coding-standards/`, `docs/adr/`, `docs/agents/`, `.claude/`.
+
+A diff of more than 400 changed lines (without `pnpm-lock.yaml` and snapshots) is `review:full`. You can give a higher level than the areas give, with the reason. Never give a lower one.
+
+After you open the pull request, the factory sets the label `review:proof`, `review:marked` or `review:full`. When the GitHub App can write commit statuses, it also sets the status "Review level". The status fails while the first line gives a lower level than the label, while a section below is missing or empty, while a `review:marked` pull request does not name the files to read, and while a `review:full` pull request has no approval from a reviewer of `.github/workflows/claude-review.yml`. The status description tells what to fix.
+
+## The template
+
+Copy this template. Replace each comment with the text that it asks for. Keep the headings as they are.
+
+```markdown
+Review level: `review:<level>`. <the reason in one line>
+
+## What changed
+
+<!-- What was wrong and what changed, in two sentences or less. A person who does not read code must understand it. Link the issue with "Closes #<number>". -->
+
+## Proof
+
+<!-- Give each proof that fits the change:
+- Videos: one before the fix and one after it, with the same steps and a caption for each step. Record them with Playwright.
+- The new test: its name, a link to the CI run where it fails on the base commit, and a link to the run where it passes on this pull request.
+- A flaky test: the result of the reproduction command before and after the fix, for example "6 failures in 30 runs" and "0 failures in 30 runs".
+- A bug with no UI: the request and the response, or the log lines, from before and after the fix. -->
+
+## Root cause
+
+<!-- One or two sentences, with links to the commit and the pull request that caused the problem. -->
+
+## Affected versions
+
+<!-- | Release branch | Test result | Backport PR |
+     | -------------- | ----------- | ----------- |
+     Or "Not applicable" and the reason, for example for a flaky test. -->
+
+## Scope
+
+<!-- The changes, grouped by purpose. Then what does not change, for example "No database migration". For review:marked, name each file and the lines to read, with a reason for each. -->
+
+## Review agent result
+
+<!-- The Review stage of the factory fills this in. Leave the comment when you open the pull request. -->
+
+## What the factory learned
+
+<!-- Each fact that was missing or wrong, what it cost, and the context file that changed. "Nothing" when nothing changed. -->
+```
+
+## The proof
+
+- Collect the "before" half before the first edit, because the edit removes the old behaviour.
+- Put the videos and the screenshots in the description with `gh pr edit <number> --attach ./before.webm --attach ./after.webm`. A video shows as a player. In the body, refer to each file by its local path, and gh puts the URL of the upload in its place.
+- If `gh pr edit` fails on opencrvs-core, upload with `gh pr comment <number> --attach ./before.webm --attach ./after.webm --body "Before and after"`, and link that comment in `## Proof`.
+
+## Posting
+
+- Pass the body from a file. An inline body breaks backticks.
+- To change the body later, use the REST API: `gh api -X PATCH repos/opencrvs/opencrvs-core/pulls/<number> -F body=@<file>`.

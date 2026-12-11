@@ -60,11 +60,12 @@ export function metaInstructions(login: string): Record<'triage' | 'root-cause' 
       `${LEARNING_RULE} If yes, change the most specific context file (AGENTS.md, CONTEXT.md, docs/coding-standards/, docs/adr/ or .claude/skills/) in the same PR, as its own commit.`,
       'Add only facts that you checked, keep them short, and fix or remove a wrong fact instead of adding a second version.',
       'The PR description has a section "What the factory learned" with each fact, what it cost and the file. Write "Nothing" when nothing changed.',
+      'In opencrvs/opencrvs-core, load the opencrvs-pr-description skill and write the PR description with it, instead of the pr skill. Collect the "before" half of the proof before the first edit.',
     ].join(' '),
     'pr-review': [
       AUTOMATED(login),
       'When this review requests changes, count the earlier reviews of this PR by Factory that requested changes. From the second one, report the outcome needs-person instead of sending the card back to Building.',
-      'Check each context file change in the PR: the fact must be true, short and in the most specific file.',
+      'For a PR in opencrvs/opencrvs-core, load the opencrvs-review-checklist skill after the review and do its checks. A fail in it is a review that requests changes.',
       `${LEARNING_RULE} If yes, say so in the review, with the fact and the file.`,
     ].join(' '),
   };
