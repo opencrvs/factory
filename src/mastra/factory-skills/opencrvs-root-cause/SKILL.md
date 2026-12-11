@@ -32,7 +32,7 @@ Do not use `git bisect`: one run can pass by chance.
 3. **Read one failed attempt.** Download the HTML report that the Evidence links: `gh run download <run id> --repo <owner>/<repo> --name <artifact name>`. Unzip the trace of a failed attempt and read the steps and the network calls just before the failure.
 4. **Decide where the cause is.**
    - In the test, for example a wait for a fixed time, data that another test changes, or a selector that matches two elements.
-   - In the product, for example a race condition. Then say clearly in the handoff: "This is a product bug." Set the Severity again from the triage rubric, for the effect on the product.
+   - In the product, for example a race condition. Then say clearly in the handoff: "This is a product bug." Set the Severity again with the `opencrvs-triage-rubric` skill, for the effect on the product, as the `opencrvs-triage` skill sets a field.
 
 ## 4. Write the handoff
 

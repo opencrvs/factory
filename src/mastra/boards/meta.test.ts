@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
@@ -77,6 +77,17 @@ describe('the Meta board', () => {
       assert.ok(text.length <= 1000, `${key} has ${text.length} characters`);
       assert.match(text, /Learning rule/, key);
       assert.equal(phase(key).runner?.instructions, text, key);
+    }
+  });
+
+  test('each folder skill names itself, and each skill that a skill loads exists', () => {
+    const skills = join(import.meta.dirname, '..', 'factory-skills');
+    for (const name of readdirSync(skills)) {
+      const text = readFileSync(join(skills, name, 'SKILL.md'), 'utf8');
+      assert.match(text, new RegExp(`^---\\nname: ${name}\\n`), name);
+      for (const [, loaded] of text.matchAll(/Load the `([a-z0-9-]+)` skill/g)) {
+        assert.ok(existsSync(join(skills, loaded!, 'SKILL.md')), `${name} loads ${loaded}`);
+      }
     }
   });
 
