@@ -11,15 +11,28 @@ No person approves the draft. Post it when it is ready. Write in Simplified Tech
 
 ## The review level
 
-The first line gives the review level and the reason in one line, for example:
+The description starts with a GitHub callout that gives the review level. Use one of these three:
 
-`Review level: `review:marked`. AGENTS.md gets a new fact about the E2E environment.`
+```markdown
+> [!TIP]
+> Review level: proof. The proof in the description is enough, so no code reading is needed.
+```
 
-| Level           | When                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| `review:proof`  | All the proofs are there and no changed file is in an area below.                          |
-| `review:marked` | A changed file is in an area of the level `review:marked`, and in no `review:full` area.   |
-| `review:full`   | A changed file is in a `review:full` area, a proof is missing, or the diff is too large.   |
+```markdown
+> [!IMPORTANT]
+> Review level: marked. Read only the lines that the review comments of the factory mark.
+```
+
+```markdown
+> [!WARNING]
+> Review level: full. Read all the code. <the reason in one line>
+```
+
+| Level    | When                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------- |
+| `proof`  | All the proofs are there and no changed file is in an area below.                        |
+| `marked` | A changed file is in an area of the level `review:marked`, and in no `review:full` area. |
+| `full`   | A changed file is in a `review:full` area, a proof is missing, or the diff is too large. |
 
 The areas:
 
@@ -32,16 +45,35 @@ The areas:
 - `review:full`, **CI and the merge gates:** `.github/workflows/`, `.github/scripts/`.
 - `review:marked`, **Context files for agents:** each `AGENTS.md` and `CLAUDE.md`, `CONTEXT.md`, `docs/coding-standards/`, `docs/adr/`, `docs/agents/`, `.claude/`.
 
-A diff of more than 400 changed lines (without `pnpm-lock.yaml` and snapshots) is `review:full`. You can give a higher level than the areas give, with the reason. Never give a lower one.
+A diff of more than 400 changed lines (without `pnpm-lock.yaml` and snapshots) is `full`. You can give a higher level than the areas give, with the reason. Never give a lower one.
 
-After you open the pull request, the factory sets the label `review:proof`, `review:marked` or `review:full`. When the GitHub App can write commit statuses, it also sets the status "Review level". The status fails while the first line gives a lower level than the label, while a section below is missing or empty, while a `review:marked` pull request does not name the files to read, and while a `review:full` pull request has no approval from a reviewer of `.github/workflows/claude-review.yml`. The status description tells what to fix.
+## The lines to read
+
+Point the reviewer to the changed lines in the areas above with review comments, as a reviewer would. Right after you open the pull request, post one review of the type "Comment", with a comment on each part to read and the reason in one sentence. Put the review in a file, for example `review.json`:
+
+```json
+{
+  "event": "COMMENT",
+  "body": "The lines to read first.",
+  "comments": [{ "path": "AGENTS.md", "line": 42, "side": "RIGHT", "body": "A new fact about the E2E environment. Check that it is true and short." }]
+}
+```
+
+Post it with `gh api repos/opencrvs/opencrvs-core/pulls/<number>/reviews --input review.json`. `line` is the line number in the new version of the file, and it must be a changed line or a line near one.
+
+After you open the pull request, the factory checks it every few minutes:
+
+- It writes the callout again when it is missing, or when it gives a lower level than the changed files need. It never lowers the level.
+- It comments on the first changed line of each file in an area that has no review comment of the app.
+- When the GitHub App can write commit statuses, it sets the status "Review level". The status fails while a section below is missing or empty, and while a `full` pull request has no approval from a reviewer of `.github/workflows/claude-review.yml`.
 
 ## The template
 
-Copy this template. Replace each comment with the text that it asks for. Keep the headings as they are.
+Copy this template. Put the callout of your level at the top, and replace each comment with the text that it asks for. Keep the headings as they are.
 
 ```markdown
-Review level: `review:<level>`. <the reason in one line>
+> [!TIP]
+> Review level: proof. The proof in the description is enough, so no code reading is needed.
 
 ## What changed
 
@@ -67,7 +99,7 @@ Review level: `review:<level>`. <the reason in one line>
 
 ## Scope
 
-<!-- The changes, grouped by purpose. Then what does not change, for example "No database migration". For review:marked, name each file and the lines to read, with a reason for each. -->
+<!-- The changes, grouped by purpose. Then what does not change, for example "No database migration". -->
 
 ## Review agent result
 

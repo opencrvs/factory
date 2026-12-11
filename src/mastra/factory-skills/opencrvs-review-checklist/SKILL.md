@@ -38,8 +38,8 @@ For each change to `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, `docs/coding-standard
 
 ## 5. Check the review level
 
-- The factory gives the pull request the label `review:proof`, `review:marked` or `review:full`, and the commit status "Review level" when it can. The first line of the description gives that level or a higher one. The status description tells what is missing.
-- For `review:marked`, `## Scope` names each file and the lines to read, with a reason.
+- The callout at the top of the description gives the level. The factory writes it again when it is lower than the changed files need, so it is never too low. Check that it is not too low for a reason that the factory cannot see, for example a missing proof.
+- For `marked` and `full`, each changed file in a risky area has a review comment of the factory on the lines to read, with a reason. When a comment points to the wrong lines, or a part to read has no comment, add a review comment there.
 
 ## 6. Write the result
 

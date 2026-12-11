@@ -3,7 +3,7 @@ import { MastraWorker } from '@mastra/core/worker';
 import type { FactoryIntegration } from '@mastra/factory';
 import type { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 
-import { decide, parseReviewers, type ChangedFile, type Decision, type Review } from './decide.ts';
+import { decide, firstAddedLine, parseReviewers, statedLevel, withCallout, type ChangedFile, type Decision, type Review } from './decide.ts';
 import { LEVELS, type RiskMap } from './risk-map.ts';
 
 /** The name of the commit status. Branch protection can require it. */
@@ -15,6 +15,8 @@ const STATUS_RETRY_MS = 60 * 60_000;
 /** A pull request that did not change is checked again after this time, in case a change did not show in its `updatedAt`. */
 const RECHECK_MS = 30 * 60_000;
 const MAX_STATUS_DESCRIPTION = 140;
+/** Marks the review comments that the worker posts. */
+const COMMENT_MARKER = '<!-- factory-review-level -->';
 
 export interface OpenPullRequest {
   number: number;
@@ -34,8 +36,11 @@ export interface ReviewLevelGithub {
   reviews(number: number): Promise<Review[]>;
   /** The text of `.github/workflows/claude-review.yml` on the default branch. */
   claudeReviewWorkflow(): Promise<string>;
-  addLabel(number: number, label: string): Promise<void>;
-  removeLabel(number: number, label: string): Promise<void>;
+  setBody(number: number, body: string): Promise<void>;
+  /** The review comments on the lines of the diff. */
+  reviewComments(number: number): Promise<Array<{ path: string; user: string }>>;
+  /** Posts one review of the type "Comment" with a comment on each line. */
+  commentOnLines(number: number, headSha: string, comments: Array<{ path: string; line: number; body: string }>): Promise<void>;
   /** Throws an error with `status: 403` when the app cannot write commit statuses. */
   setStatus(sha: string, status: { state: 'success' | 'failure'; description: string }): Promise<void>;
 }
@@ -54,11 +59,16 @@ export interface ReviewLevelOptions {
 /**
  * Gives each open pull request of the Factory GitHub App in opencrvs-core a
  * review level (see risk-map.ts and decide.ts). A worker looks every few
- * minutes. It sets the label `review:proof`, `review:marked` or
- * `review:full`, and the commit status "Review level", which fails while the
- * pull request is not ready to merge. Branch protection can require that
- * status. Without the permission to write commit statuses, the worker only
- * sets the label.
+ * minutes:
+ * - It writes the callout of the level at the top of the description when
+ *   the callout is missing, or gives a lower level than the changed files
+ *   need. It never lowers the level.
+ * - It makes sure that each changed file in an area of the risk map has a
+ *   review comment of the app on its lines. The build agent posts them with
+ *   the reason. For a file that has none, the worker comments on the first
+ *   changed line with the reason of the area.
+ * - It sets the commit status "Review level", which fails while the pull
+ *   request is not ready to merge, when the app may write commit statuses.
  */
 export class ReviewLevelIntegration implements FactoryIntegration {
   readonly id = 'review-level';
@@ -107,8 +117,9 @@ export function createReviewLevelSweep(options: ReviewLevelOptions): () => Promi
       const last = seen.get(pullRequest.number);
       if (last?.key === key && now() - last.at < RECHECK_MS) continue;
       try {
+        const files = await options.github.files(pullRequest.number);
         const decision = decide({
-          files: await options.github.files(pullRequest.number),
+          files,
           body: pullRequest.body,
           labels: pullRequest.labels,
           reviews: await options.github.reviews(pullRequest.number),
@@ -116,7 +127,8 @@ export function createReviewLevelSweep(options: ReviewLevelOptions): () => Promi
           sections: options.sections,
           reviewers: await currentReviewers(),
         });
-        changes.push(...(await applyLabel(options.github, pullRequest, decision)));
+        changes.push(...(await applyCallout(options.github, pullRequest, decision)));
+        changes.push(...(await applyComments(options.github, options.appLogin, pullRequest, decision, files)));
         if (statusAllowed) {
           try {
             await options.github.setStatus(pullRequest.headSha, statusOf(decision));
@@ -126,7 +138,7 @@ export function createReviewLevelSweep(options: ReviewLevelOptions): () => Promi
             if ((error as { status?: number }).status !== 403) throw error;
             statusRefusedAt = now();
             console.warn(
-              `[review-level] GitHub refused the commit status "${STATUS_CONTEXT}". Give the GitHub App the permission "Commit statuses: Read and write". Until then, the worker sets only the labels.`,
+              `[review-level] GitHub refused the commit status "${STATUS_CONTEXT}". Give the GitHub App the permission "Commit statuses: Read and write". Until then, it writes only the callout and the review comments.`,
             );
           }
         }
@@ -142,17 +154,40 @@ export function createReviewLevelSweep(options: ReviewLevelOptions): () => Promi
   };
 }
 
-async function applyLabel(github: ReviewLevelGithub, pullRequest: OpenPullRequest, decision: Decision): Promise<string[]> {
-  const changes: string[] = [];
-  for (const label of pullRequest.labels.filter(name => (LEVELS as readonly string[]).includes(name) && name !== decision.level)) {
-    await github.removeLabel(pullRequest.number, label);
-    changes.push(`#${pullRequest.number}: removed ${label}`);
-  }
-  if (!pullRequest.labels.includes(decision.level)) {
-    await github.addLabel(pullRequest.number, decision.level);
-    changes.push(`#${pullRequest.number}: added ${decision.level}`);
-  }
-  return changes;
+/** Writes the callout when it is missing, lower than the level, or in the old first-line format. */
+async function applyCallout(github: ReviewLevelGithub, pullRequest: OpenPullRequest, decision: Decision): Promise<string[]> {
+  const stated = statedLevel(pullRequest.body);
+  if (stated?.format === 'callout' && LEVELS.indexOf(stated.level) >= LEVELS.indexOf(decision.level)) return [];
+  await github.setBody(pullRequest.number, withCallout(pullRequest.body, decision.level, fullReason(decision)));
+  return [`#${pullRequest.number}: wrote the callout ${decision.level}${stated ? ` (it was ${stated.level}, ${stated.format})` : ''}`];
+}
+
+/** The reason in the review:full callout, from the first review:full reason. */
+function fullReason(decision: Decision): string {
+  const reason = decision.reasons.find(text => text.startsWith('review:full: '));
+  return reason ? reason.replace(/^review:full: /, '').replace(/ Files: .*$/, '') : '';
+}
+
+/** Comments on the first changed line of each risky file that has no review comment of the app. */
+async function applyComments(
+  github: ReviewLevelGithub,
+  appLogin: string,
+  pullRequest: OpenPullRequest,
+  decision: Decision,
+  files: readonly ChangedFile[],
+): Promise<string[]> {
+  if (decision.risky.length === 0) return [];
+  const commented = new Set((await github.reviewComments(pullRequest.number)).filter(({ user }) => user === appLogin).map(({ path }) => path));
+  const comments = decision.risky.flatMap(({ filename, area }) => {
+    if (commented.has(filename)) return [];
+    const line = firstAddedLine(files.find(file => file.filename === filename)?.patch);
+    if (line === null) return [];
+    const body = `${COMMENT_MARKER}\n**Read this change** (${area.level}, ${area.name}). ${area.reason}`;
+    return [{ path: filename, line, body }];
+  });
+  if (comments.length === 0) return [];
+  await github.commentOnLines(pullRequest.number, pullRequest.headSha, comments);
+  return comments.map(({ path, line }) => `#${pullRequest.number}: commented on ${path}:${line}`);
 }
 
 /** The commit status. GitHub keeps at most 140 characters of its description. */
@@ -249,7 +284,7 @@ export function githubAppReviewLevel(
     async files(number) {
       const octokit = await client();
       const files = await octokit.paginate(octokit.rest.pulls.listFiles, { ...repository, pull_number: number, per_page: 100 });
-      return files.map(({ filename, additions, deletions }) => ({ filename, additions, deletions }));
+      return files.map(({ filename, additions, deletions, patch }) => ({ filename, additions, deletions, ...(patch ? { patch } : {}) }));
     },
     async reviews(number) {
       const octokit = await client();
@@ -261,11 +296,23 @@ export function githubAppReviewLevel(
       if (Array.isArray(data) || !('content' in data)) throw new Error('.github/workflows/claude-review.yml is not a file.');
       return Buffer.from(data.content, 'base64').toString('utf8');
     },
-    async addLabel(number, label) {
-      await (await client()).rest.issues.addLabels({ ...repository, issue_number: number, labels: [label] });
+    async setBody(number, body) {
+      await (await client()).rest.pulls.update({ ...repository, pull_number: number, body });
     },
-    async removeLabel(number, label) {
-      await (await client()).rest.issues.removeLabel({ ...repository, issue_number: number, name: label });
+    async reviewComments(number) {
+      const octokit = await client();
+      const comments = await octokit.paginate(octokit.rest.pulls.listReviewComments, { ...repository, pull_number: number, per_page: 100 });
+      return comments.map(comment => ({ path: comment.path, user: comment.user?.login ?? '' }));
+    },
+    async commentOnLines(number, headSha, comments) {
+      await (await client()).rest.pulls.createReview({
+        ...repository,
+        pull_number: number,
+        commit_id: headSha,
+        event: 'COMMENT',
+        body: 'The factory marks the changes in the areas of the risk map. Read these lines first.',
+        comments: comments.map(comment => ({ ...comment, side: 'RIGHT' as const })),
+      });
     },
     async setStatus(sha, status) {
       await (await client()).rest.repos.createCommitStatus({ ...repository, sha, context: STATUS_CONTEXT, ...status });

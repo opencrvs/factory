@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { approvers, decide, globToRegExp, parseReviewers, sectionText, type ChangedFile, type Review } from './decide.ts';
+import {
+  approvers,
+  decide,
+  firstAddedLine,
+  globToRegExp,
+  parseReviewers,
+  renderCallout,
+  sectionText,
+  statedLevel,
+  withCallout,
+  type ChangedFile,
+  type Review,
+} from './decide.ts';
 import { CORE_RISK_MAP, REQUIRED_SECTIONS, type ReviewLevel } from './risk-map.ts';
 
 const REVIEWERS = ['rikukissa', 'naftis'];
 
-/** A description with every section filled. */
-function body(level: ReviewLevel = 'review:proof', overrides: Record<string, string> = {}): string {
+/** A description with the callout and every section filled. */
+function body(level: ReviewLevel | null = 'review:proof', overrides: Record<string, string> = {}): string {
   const sections: Record<string, string> = Object.fromEntries(REQUIRED_SECTIONS.map(heading => [heading, `Text for ${heading}.`]));
   Object.assign(sections, overrides);
   return [
-    `Review level: \`${level}\`. The reason.`,
-    '',
+    ...(level ? [renderCallout(level, 'The reason.'), ''] : []),
     ...Object.entries(sections).flatMap(([heading, text]) => [`## ${heading}`, '', text, '']),
   ].join('\n');
 }
@@ -51,20 +62,56 @@ describe('globToRegExp', () => {
   }
 });
 
-describe('decide', () => {
-  test('a change in no area of the risk map gets review:proof', () => {
-    assert.deepEqual(run(), { level: 'review:proof', reasons: [], failures: [] });
+describe('the callout', () => {
+  test('gives each level its GitHub alert type', () => {
+    assert.equal(renderCallout('review:proof', ''), '> [!TIP]\n> Review level: proof. The proof in the description is enough, so no code reading is needed.');
+    assert.equal(renderCallout('review:marked', ''), '> [!IMPORTANT]\n> Review level: marked. Read only the lines that the review comments of the factory mark.');
+    assert.equal(renderCallout('review:full', 'A migration changes stored data.'), '> [!WARNING]\n> Review level: full. Read all the code. A migration changes stored data.');
   });
 
-  test('a change to a context file gets review:marked, and the Scope must name it', () => {
-    const files = [file('packages/events/AGENTS.md', 3), file('packages/client/src/a.ts')];
+  test('statedLevel reads the callout, and the first line of older descriptions', () => {
+    assert.deepEqual(statedLevel(body('review:marked')), { level: 'review:marked', format: 'callout' });
+    assert.deepEqual(statedLevel('Review level: `review:full`. A reason.\n\n## What changed'), { level: 'review:full', format: 'line' });
+    assert.equal(statedLevel('## What changed\n\nText'), null);
+    assert.equal(statedLevel(null), null);
+  });
 
-    const unnamed = run({ files, body: body('review:marked') });
-    const named = run({ files, body: body('review:marked', { Scope: 'Read packages/events/AGENTS.md lines 10–12: a new fact.' }) });
+  test('withCallout replaces the callout or the old line, or puts the callout at the top', () => {
+    const replaced = withCallout(body('review:proof'), 'review:full', 'Too large.');
+    const fromLine = withCallout('Review level: `review:marked`. AGENTS.md changes.\n\n## What changed\n\nText', 'review:marked', '');
+    const added = withCallout('## What changed\n\nText', 'review:proof', '');
 
-    assert.equal(unnamed.level, 'review:marked');
-    assert.match(unnamed.failures.join(), /does not name: packages\/events\/AGENTS.md/);
-    assert.deepEqual(named.failures, []);
+    assert.match(replaced, /^> \[!WARNING\]\n> Review level: full\. Read all the code\. Too large\.\n\n## What changed/);
+    assert.equal((replaced.match(/Review level:/g) ?? []).length, 1);
+    assert.match(fromLine, /^> \[!IMPORTANT\]\n> Review level: marked\.[^\n]*\n\n## What changed\n\nText\n$/);
+    assert.match(added, /^> \[!TIP\]\n> Review level: proof\.[^\n]*\n\n## What changed/);
+  });
+});
+
+describe('firstAddedLine', () => {
+  test('gives the line number of the first added line in the new file', () => {
+    const patch = ['@@ -10,4 +10,5 @@ describe', ' context', '-removed', ' context', '+added', ' context'].join('\n');
+    assert.equal(firstAddedLine(patch), 12);
+    assert.equal(firstAddedLine('@@ -0,0 +1,2 @@\n+first\n+second'), 1);
+    assert.equal(firstAddedLine('@@ -3,2 +3,1 @@\n context\n-removed'), null);
+    assert.equal(firstAddedLine(undefined), null);
+  });
+});
+
+describe('decide', () => {
+  test('a change in no area of the risk map gets review:proof', () => {
+    assert.deepEqual(run(), { level: 'review:proof', reasons: [], failures: [], stated: 'review:proof', risky: [] });
+  });
+
+  test('a change to a context file gets review:marked, and the file is risky', () => {
+    const result = run({ files: [file('packages/events/AGENTS.md', 3), file('packages/client/src/a.ts')], body: body('review:marked') });
+
+    assert.equal(result.level, 'review:marked');
+    assert.deepEqual(
+      result.risky.map(({ filename, area }) => `${filename} ${area.name}`),
+      ['packages/events/AGENTS.md Context files for agents'],
+    );
+    assert.deepEqual(result.failures, []);
   });
 
   test('a migration gets review:full, which waits for an approval from a listed reviewer', () => {
@@ -94,22 +141,21 @@ describe('decide', () => {
     assert.match(risky.reasons.join(), /risk: high/);
   });
 
-  test('the description can raise the level, but never lower it', () => {
+  test('the callout can raise the level, but never lower it', () => {
     const raised = run({ body: body('review:marked') });
     const lowered = run({ files: [file('.github/workflows/x.yml')], body: body('review:proof') });
+    const missing = run({ body: body(null) });
 
     assert.equal(raised.level, 'review:marked');
     assert.match(raised.reasons.join(), /raises the level/);
-    assert.equal(lowered.level, 'review:full');
-    assert.match(lowered.failures.join(), /first line says review:proof, but the changes need review:full/);
+    assert.deepEqual([lowered.level, lowered.stated], ['review:full', 'review:proof']);
+    assert.deepEqual([missing.level, missing.stated, missing.failures], ['review:proof', null, []]);
   });
 
-  test('the description must start with the level and have each section with text', () => {
-    const noLevel = run({ body: body().replace(/^Review level.*\n/, '') });
+  test('the description must have each section with text', () => {
     const empty = run({ body: body('review:proof', { Proof: '<!-- Give each proof. -->' }) });
     const missing = run({ body: body().replace('## Root cause', '## Cause') });
 
-    assert.match(noLevel.failures.join(), /first line of the description must give the review level/);
     assert.deepEqual(empty.failures, ['The section "## Proof" is empty.']);
     assert.deepEqual(missing.failures, ['The description has no section "## Root cause".']);
   });

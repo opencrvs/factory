@@ -30,5 +30,6 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 
 ## The GitHub App
 
-- The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run. `review-level/review-level.ts` then sets only the labels.
+- The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run.
+- `review-level/review-level.ts` gives each Factory pull request in opencrvs-core a review level as a GitHub callout (`> [!TIP]`, `> [!IMPORTANT]` or `> [!WARNING]`) at the top of the description, and review comments on the lines to read. It uses no labels. It sets the commit status "Review level" only when the app may write commit statuses.
 - The GitHub CLI in the image uploads images and videos to a pull request with `gh pr edit --attach` (gh 2.106.0).
