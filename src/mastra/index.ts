@@ -25,6 +25,9 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
+import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
+import { githubAppFindings, parseRepositoryRef } from './findings/github';
+import { PgFindingStore } from './findings/store';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -125,6 +128,25 @@ const github = new GithubIntegration({
 });
 
 /**
+ * The automated inputs, such as the flaky E2E input, file each problem that
+ * they find with this tool (see findings/file-finding.ts). The issues go to
+ * FACTORY_FINDINGS_REPOSITORY, and also on FACTORY_ISSUE_PROJECT when it is
+ * set. The findings table is in the factory database.
+ */
+const findingStore = new PgFindingStore({ connectionString: databaseUrl });
+await findingStore.migrate();
+const fileFinding = createFileFindingTool({
+  store: findingStore,
+  github: githubAppFindings(
+    github,
+    parseRepositoryRef(process.env.FACTORY_FINDINGS_REPOSITORY, { owner: 'opencrvs', repo: 'opencrvs-core' }),
+    parseProjectRef(process.env.FACTORY_ISSUE_PROJECT),
+  ),
+  // 0 stops new issues. Comments on open issues continue.
+  dailyLimit: countEnv('FACTORY_FINDINGS_DAILY_LIMIT', DEFAULT_DAILY_LIMIT),
+});
+
+/**
  * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, a worker moves the GitHub
  * issue of Factory work forward on that project: when the card enters the
  * build phase, when the Factory pull request is ready for review, and when
@@ -204,6 +226,7 @@ export const mastra = new Mastra({
   pubsub: preparedArgs.pubsub,
   workers: preparedArgs.workers,
   workflows: preparedArgs.workflows,
+  tools: { ...preparedArgs.tools, fileFinding },
 });
 
 await factory.finalize();
