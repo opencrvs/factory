@@ -40,6 +40,7 @@ import { factoryCardOf, HotfixIntegration } from './hotfix/integration';
 import { hotfixGithubRules } from './hotfix/rules';
 import { readHotfixStatus } from './hotfix/status';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
+import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { PatchedMastraAuthWorkos } from './workos-auth';
@@ -284,6 +285,11 @@ export const factory = new MastraFactory({
     // The agent tools of the hotfix board: check an issue, read the status
     // of its pull requests, skip a target, and release a line (see hotfix/).
     ...hotfixIntegrations(),
+    // Each pull request that an agent opens gets "🔒 Keep e2e". With this
+    // label, the opencrvs-core CI keeps the e2e environment of the pull request
+    // after the tests, so the reviewer can try the change (see
+    // pull-request-labels.ts).
+    new PullRequestLabelsIntegration({ labels: ['🔒 Keep e2e'], github: githubAppPullRequestLabels(github) }),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
