@@ -30,12 +30,7 @@ If a target has a pull request that a person closed without a merge, do not open
 
 Do the targets one at a time, in the order of `forward`.
 
-1. Make the branch from the head of the target:
-   ```sh
-   git fetch origin <base> <original base>
-   git checkout -B <head> origin/<base>
-   ```
-   If the branch `<head>` already exists on the remote and has the fix, push nothing new and go to step 4.
+1. Call `hotfix_prepare_branch` with the issue and the target. It makes `<head>` on GitHub from the head of `<base>` as a linked branch of the issue, so that its pull request shows on the issue. GitHub reads `Fixes #<issue>` only for pull requests into the default branch. Then run the command in `next` to check out `<head>`. If the branch already existed and has the fix, push nothing new and go to step 6. If the tool says that the branch exists but is not linked, continue on it, and say in the pull request description that a person must link it to the issue in the Development sidebar.
 2. Cherry-pick: `git cherry-pick -x [-m 1] <commits>`.
 3. If the cherry-pick has conflicts, resolve them with these rules, and write down each file, what you kept and why:
    - Keep the code and the behaviour of the target, and add the fix.
@@ -46,7 +41,7 @@ Do the targets one at a time, in the order of `forward`.
 
    Then `git add` the files and `git cherry-pick --continue`. Keep the line `(cherry picked from commit ...)` that `-x` adds. Run the tests of the fix on the target.
 4. If the change is empty after you resolved the conflicts (`git diff origin/<base>` shows nothing), the fix does not apply to the target. Run `git cherry-pick --skip` or abort, open no pull request, and call `hotfix_skip_target` with the issue, the target and the reason. A person confirms the skip on the card.
-5. Push: `git push origin <head>`. If the push is refused because the remote branch has other commits, read them first. Do not force-push over commits of a person.
+5. Push: `git push origin <head>`. If the push is refused because the remote branch has other commits, read them first. Never delete the branch or force-push it: that removes the link to the issue and can remove commits of a person.
 6. Open the pull request:
    ```sh
    gh pr create --repo opencrvs/opencrvs-core --base <base> --head <head> --title "[<target>] <title of the original pull request>" --body-file <file>

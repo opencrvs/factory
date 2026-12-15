@@ -3,7 +3,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
 import { lineBranch, type HotfixConfig } from './config.ts';
-import type { HotfixGithub } from './github.ts';
+import type { HotfixGithub, LinkedBranchResult } from './github.ts';
 import { checkIssue, rejectionComment, REJECTED_MARKER, type IssueCheck } from './issue.ts';
 import { changelogSection, describeReleaseNotes, openReleaseNotesPullRequest, releaseLine, type DocsGithub, type ReleaseNotesResult, type ReleaseResult } from './release.ts';
 import { readHotfixStatus, skipComment, skipMarker, type HotfixStatus } from './status.ts';
@@ -24,7 +24,7 @@ export interface HotfixToolsOptions {
   github: HotfixGithub;
   docs: DocsGithub;
   boardKey: string;
-  phases: { check: string; forwardMerge: string; release: string };
+  phases: { check: string; build: string; forwardMerge: string; release: string };
   /** The card of the session that calls the tool, or null when the session works on no card. */
   cardOf: (requestContext: RequestContext | undefined) => Promise<BoundCard | null>;
 }
@@ -83,6 +83,41 @@ export function nextSteps(status: HotfixStatus): string[] {
   return steps;
 }
 
+/**
+ * Makes the branch of a pull request of the hotfix as a linked branch of the
+ * issue, from the head of its base branch, before the agent pushes to it. A
+ * pull request from a linked branch shows on the issue, also when it goes into
+ * a release line. Closing keywords link a pull request only into the default
+ * branch. The original branch is made in Building, a forward branch in
+ * Forward merge.
+ */
+export async function prepareBranchTool(
+  options: HotfixToolsOptions,
+  card: BoundCard | null,
+  input: { issue: number; target: string },
+): Promise<{ ok: boolean; message: string; head?: string; base?: string; result?: LinkedBranchResult; next?: string }> {
+  const refused = refusal(card, options, { stages: [options.phases.build, options.phases.forwardMerge], issue: input.issue });
+  if (refused) return { ok: false, message: refused };
+  const found = await options.github.getIssue(input.issue);
+  const check = found ? checkIssue(options.config, found) : null;
+  if (!check?.ok) return { ok: false, message: check ? check.reason : `There is no issue #${input.issue}.` };
+  const entry = input.target === check.line ? check.original : check.forward.find(target => target.target === input.target);
+  if (!entry) return { ok: false, message: `${input.target} is not a target of #${input.issue}. The targets are: ${[check.line, ...check.forward.map(target => target.target)].join(', ')}.` };
+  const isOriginal = entry === check.original;
+  const stage = isOriginal ? options.phases.build : options.phases.forwardMerge;
+  if (card!.stage !== stage) return { ok: false, message: `Prepare the branch of ${input.target} in the stage "${stage}".` };
+  const result = await options.github.linkedBranch(input.issue, entry.head, entry.base);
+  const next = `git fetch origin ${entry.base}:refs/remotes/origin/${entry.base} ${entry.head}:refs/remotes/origin/${entry.head} && git checkout -B ${entry.head} origin/${entry.head}`;
+  if (result.status === 'failed') return { ok: false, message: result.message, head: entry.head, base: entry.base, result };
+  const message =
+    result.status === 'created'
+      ? `Made ${entry.head} from ${entry.base} as a linked branch of #${input.issue}. Check it out, commit on it and push to it. Its pull request shows on the issue.`
+      : result.linked
+        ? `${entry.head} already exists and is linked to #${input.issue}. Check it out and continue on it.`
+        : `${entry.head} already exists, but it is not linked to #${input.issue}, and GitHub cannot link it now. Continue on it. In the pull request description, say that a person must link the pull request to the issue in its Development sidebar.`;
+  return { ok: true, message, head: entry.head, base: entry.base, result, next };
+}
+
 export async function statusTool(options: HotfixToolsOptions, issue: number): Promise<(HotfixStatus & { nextSteps: string[] }) | RejectedIssue> {
   const status = await readHotfixStatus(options.config, options.github, issue);
   return 'stage' in status ? { ...status, nextSteps: nextSteps(status) } : status;
@@ -139,6 +174,16 @@ export function createHotfixTools(options: HotfixToolsOptions) {
       ].join(' '),
       inputSchema: issueInput,
       execute: async (input, context) => checkIssueTool(options, await card(context), input.issue),
+    }),
+    hotfix_prepare_branch: createTool({
+      id: 'hotfix_prepare_branch',
+      description: [
+        'Make the branch of a hotfix pull request as a linked branch of the issue, from the head of its base branch, before you commit and push.',
+        'A pull request from a linked branch shows on the issue, also when it goes into a release line: closing keywords link a pull request only into the default branch.',
+        'Call it in Building with the line of the issue (target 2.0.x makes hotfix/<issue>-20x), and in Forward merge with each forward target (2.1.x, develop). It changes nothing when the branch exists.',
+      ].join(' '),
+      inputSchema: issueInput.extend({ target: z.string().min(1).describe('The line of the issue for the original branch, or a forward target such as 2.1.x or develop.') }),
+      execute: async (input, context) => prepareBranchTool(options, await card(context), input),
     }),
     hotfix_status: createTool({
       id: 'hotfix_status',

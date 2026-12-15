@@ -12,6 +12,7 @@ export const HOTFIX_BOARD_KEY = 'hotfix';
 export const HOTFIX_PHASES = {
   intake: 'intake',
   check: 'check',
+  build: 'execute',
   review: 'pr-review',
   forwardMerge: 'forward-merge',
   merging: 'merging',
@@ -42,7 +43,8 @@ export function hotfixInstructions(config: HotfixConfig): Record<'check' | 'plan
     ].join(' '),
     execute: [
       'This card is a hotfix. Load the opencrvs-hotfix skill first and follow it.',
-      'Open the pull request from the branch hotfix/<issue>-<line without dots> into release/<line> with gh pr create, not with source_control_create_change_request, which opens it into the default branch.',
+      'Before the first commit, call hotfix_prepare_branch, which makes hotfix/<issue>-<line without dots> as a linked branch of the issue.',
+      'Open the pull request from that branch into release/<line> with gh pr create, not with source_control_create_change_request, which opens it into the default branch.',
       'Add the CHANGELOG.md entry. For a security issue, follow the security rules of the skill.',
       NEVER_MERGE,
     ].join(' '),

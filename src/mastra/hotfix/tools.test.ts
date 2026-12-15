@@ -5,7 +5,7 @@ import { HOTFIX_BOARD_KEY } from '../boards/hotfix.ts';
 import { REJECTED_MARKER } from './issue.ts';
 import { readHotfixStatus, skipMarker } from './status.ts';
 import { CONFIG, FakeCore, FakeDocs, pull } from './test-support.ts';
-import { checkIssueTool, createHotfixTools, lineOfReleaseCard, nextSteps, releaseNotesTool, releaseTool, skipTargetTool, type BoundCard, type HotfixToolsOptions } from './tools.ts';
+import { checkIssueTool, createHotfixTools, lineOfReleaseCard, nextSteps, prepareBranchTool, releaseNotesTool, releaseTool, skipTargetTool, type BoundCard, type HotfixToolsOptions } from './tools.ts';
 
 const ISSUE_URL = 'https://github.com/opencrvs/opencrvs-core/issues/14194';
 
@@ -19,7 +19,7 @@ function setup(card: BoundCard | null = null): { options: HotfixToolsOptions; gi
     github,
     docs,
     boardKey: HOTFIX_BOARD_KEY,
-    phases: { check: 'check', forwardMerge: 'forward-merge', release: 'release' },
+    phases: { check: 'check', build: 'execute', forwardMerge: 'forward-merge', release: 'release' },
     cardOf: async () => card,
   };
   return { options, github, docs };
@@ -75,6 +75,44 @@ describe('nextSteps', () => {
   });
 });
 
+describe('hotfix_prepare_branch', () => {
+  test('makes the original branch as a linked branch of the issue in Building, from the head of the line', async () => {
+    const { options, github } = setup();
+    const result = await prepareBranchTool(options, issueCard('execute'), { issue: 14194, target: '2.0.x' });
+    assert.equal(result.ok, true);
+    assert.equal(result.head, 'hotfix/14194-20x');
+    assert.deepEqual(result.result, { status: 'created', sha: 'sha-20x' });
+    assert.deepEqual(github.calls, ['linked branch hotfix/14194-20x from release/2.0.x for #14194']);
+    assert.match(result.next!, /git checkout -B hotfix\/14194-20x origin\/hotfix\/14194-20x$/);
+    // A second call changes nothing.
+    const again = await prepareBranchTool(options, issueCard('execute'), { issue: 14194, target: '2.0.x' });
+    assert.deepEqual(again.result, { status: 'exists', linked: true });
+    assert.equal(github.calls.length, 1);
+  });
+
+  test('makes a forward branch only in Forward merge, and only for a target of the issue', async () => {
+    const { options, github } = setup();
+    assert.equal((await prepareBranchTool(options, issueCard('execute'), { issue: 14194, target: 'develop' })).ok, false);
+    assert.equal((await prepareBranchTool(options, issueCard('forward-merge'), { issue: 14194, target: '2.0.x' })).ok, false);
+    assert.equal((await prepareBranchTool(options, issueCard('forward-merge'), { issue: 14194, target: '1.9.x' })).ok, false);
+    assert.equal((await prepareBranchTool(options, issueCard('planning'), { issue: 14194, target: '2.0.x' })).ok, false);
+    const develop = await prepareBranchTool(options, issueCard('forward-merge'), { issue: 14194, target: 'develop' });
+    assert.equal(develop.head, 'hotfix/14194-into-develop');
+    assert.deepEqual(develop.result, { status: 'created', sha: 'sha-develop' });
+    assert.deepEqual(github.calls, ['linked branch hotfix/14194-into-develop from develop for #14194']);
+  });
+
+  test('tells the agent when a branch exists that GitHub cannot link any more', async () => {
+    const { options, github } = setup();
+    github.branches.set('hotfix/14194-20x', 'old');
+    const result = await prepareBranchTool(options, issueCard('execute'), { issue: 14194, target: '2.0.x' });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.result, { status: 'exists', linked: false });
+    assert.match(result.message, /Development sidebar/);
+    assert.deepEqual(github.calls, []);
+  });
+});
+
 describe('hotfix_skip_target', () => {
   test('records a skip one time, only from the card in Forward merge', async () => {
     const { options, github } = setup();
@@ -123,10 +161,10 @@ describe('hotfix_release', () => {
 });
 
 describe('createHotfixTools', () => {
-  test('gives the five tools, and the session decides the card', async () => {
+  test('gives the six tools, and the session decides the card', async () => {
     const { options, github } = setup(issueCard('check', 'https://github.com/opencrvs/opencrvs-core/issues/1'));
     const tools = createHotfixTools(options);
-    assert.deepEqual(Object.keys(tools).sort(), ['hotfix_check_issue', 'hotfix_release', 'hotfix_release_notes', 'hotfix_skip_target', 'hotfix_status']);
+    assert.deepEqual(Object.keys(tools).sort(), ['hotfix_check_issue', 'hotfix_prepare_branch', 'hotfix_release', 'hotfix_release_notes', 'hotfix_skip_target', 'hotfix_status']);
     const result = (await tools.hotfix_check_issue.execute!({ issue: 1 }, {} as never)) as { ok: boolean; commentUrl?: string };
     assert.equal(result.ok, false);
     assert.ok(result.commentUrl);

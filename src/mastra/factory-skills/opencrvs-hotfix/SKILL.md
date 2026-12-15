@@ -29,12 +29,12 @@ If the tool rejects the issue, stop and report the outcome that goes to a person
 
 ## Building
 
-1. Work on `<head>`, made from `origin/<base>`. If the session branch is another branch, check out `<head>` from `origin/<base>` first, and bring your commits to it with `git cherry-pick`.
+1. Before your first commit, call `hotfix_prepare_branch` with the issue and the line. It makes `<head>` on GitHub from the head of `<base>` as a linked branch of the issue. GitHub links a pull request into a release line to the issue only this way: it reads `Fixes #<issue>` only for pull requests into the default branch. Then run the command in `next` to check out `<head>`, and work on it. If you already made commits on another branch, bring them to `<head>` with `git cherry-pick`. If the tool says that the branch exists but is not linked, continue on it, and do what its message says.
 2. Add the entry to `CHANGELOG.md`, in the same pull request:
    - Put it under the topmost section of the line, for example `## 2.0.9`. `init-release.yml` made that section. Do not make a new section.
    - Put it in the correct subsection: `### Security`, `### Breaking changes`, `### Improvements` or `### Bug fixes`. Add the subsection when the section does not have it, in this order.
    - End the entry with a link to the issue: `[#14194](https://github.com/opencrvs/opencrvs-core/issues/14194)`.
-3. Run the gates of the plan, then push: `git push origin HEAD:<head>`.
+3. Run the gates of the plan, then push: `git push origin <head>`. The push adds your commits to the linked branch. Never delete the branch or force-push it, because that removes the link.
 4. Open the pull request with `gh pr create --repo opencrvs/opencrvs-core --base <base> --head <head> --title "<title>" --body-file <file>`. Do not use `source_control_create_change_request`: it opens the pull request into the default branch. Write the description with the `opencrvs-pr-description` skill, and put `Fixes #<issue>` in it. A merge into a release line does not close the issue. The merge into `develop` closes it at the end.
 5. If a pull request from `<head>` is already open, push to it. Do not open a second one.
 6. Wait until the `factory-work-item` signal lists the pull request under Sources, and then report the outcome that goes to Review.

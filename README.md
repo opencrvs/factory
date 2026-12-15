@@ -112,6 +112,8 @@ The hotfix board runs the hotfix process for opencrvs-core. People review and me
 1. A hotfix issue has one label `hotfix:<line>` for the oldest supported line that needs the fix, for example `hotfix:2.0.x`. An intake route sends it to **Check**.
 2. **Check** rejects an issue with no version, more than one version or a version that is not supported. It writes the reason on the issue and moves the card to **Canceled**. A correct issue goes to **Planning**. A person approves the plan.
 3. **Building** opens the original pull request from `hotfix/<issue>-<line without dots>` (for example `hotfix/14194-20x`) into `release/<line>`, with an entry in `CHANGELOG.md`. **Review** reviews it.
+
+   The factory makes each hotfix branch as a linked branch of the issue before it pushes (`hotfix_prepare_branch`). GitHub links a pull request into a release line to the issue only this way: it reads `Fixes #<issue>` only for pull requests into the default branch, and it has no API to link a pull request by hand. GitHub cannot link a branch that exists already. Linked branches are a public preview feature of GitHub.
 4. When a person merges it, the card goes to **Forward merge**. The factory cherry-picks the original commit with `git cherry-pick -x` to each newer supported line and to `develop`, resolves the conflicts, and opens one pull request for each (`hotfix/<issue>-into-21x`, `hotfix/<issue>-into-develop`).
 5. The card waits in **Waiting for merges**. It goes to **Done** when every pull request is merged, the one into `develop` too. A pull request that a person closes without a merge sends the card to **Needs a person**.
 6. To release a line, add a card with **New card** on the hotfix board, name it `Release <line>` (for example `Release 2.0.x`), and move it to **Release**. The factory checks the version, the tag, the draft release and `CHANGELOG.md`, makes the tag `v<version>`, publishes the draft release with the notes of `CHANGELOG.md`, and opens a pull request with the release notes in the documentation repository. `init-release.yml` then starts the next patch, and GitHub CI builds the packages and images.
@@ -122,6 +124,7 @@ Before you turn the board on:
 
 - `forward-merge-release-lines.yml` in opencrvs-core must not run on `push`. Otherwise it opens a second pull request for each fix (decision D1 of the spec).
 - The labels `hotfix:<line>` must exist in opencrvs-core.
+- The project uses the intake order evaluator, so put the Hotfix board first in the intake order (Routing › Check earlier, then Save order). Otherwise an issue with a hotfix label and a label that an earlier board takes, such as `AI Friendly`, lands on that board.
 - The GitHub App must be able to write the contents and pull requests of the documentation repository.
 - An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Factory cannot test a label prefix, so the routes name each label. Keep the label of a line that is no longer supported in the lists, so that Check rejects the issues that still use it.
 

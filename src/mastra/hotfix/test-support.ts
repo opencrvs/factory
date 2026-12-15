@@ -1,5 +1,5 @@
 import type { HotfixConfig } from './config.ts';
-import type { HotfixGithub } from './github.ts';
+import type { HotfixGithub, LinkedBranchResult } from './github.ts';
 import type { DocsGithub } from './release.ts';
 import type { HotfixPullRequest } from './status.ts';
 
@@ -62,6 +62,17 @@ export class FakeCore implements HotfixGithub {
 
   async branchExists(branch: string) {
     return this.branches.has(branch);
+  }
+  /** The branches that GitHub links to each issue. */
+  linked = new Map<number, string[]>();
+  async linkedBranch(issue: number, branch: string, from: string): Promise<LinkedBranchResult> {
+    if (this.branches.has(branch)) return { status: 'exists', linked: (this.linked.get(issue) ?? []).includes(branch) };
+    const sha = this.branches.get(from);
+    if (!sha) return { status: 'failed', message: `No branch ${from}` };
+    this.calls.push(`linked branch ${branch} from ${from} for #${issue}`);
+    this.branches.set(branch, sha);
+    this.linked.set(issue, [...(this.linked.get(issue) ?? []), branch]);
+    return { status: 'created', sha };
   }
   async getIssue(number: number) {
     return this.issues.get(number) ?? null;

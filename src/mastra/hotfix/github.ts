@@ -7,10 +7,48 @@ import type { HotfixPullRequest, StatusGithub } from './status.ts';
 type App = Pick<GithubIntegration, 'getAppOctokit' | 'getInstallationOctokit'>;
 type Octokit = Awaited<ReturnType<App['getInstallationOctokit']>>;
 
+/**
+ * The result of a linked branch. GitHub links a pull request to an issue
+ * from closing keywords only when the pull request goes into the default
+ * branch. A pull request from a branch that was made as a linked branch of
+ * the issue is linked into any branch. GitHub cannot link a branch that
+ * already exists.
+ */
+export type LinkedBranchResult =
+  | { status: 'created'; sha: string }
+  | { status: 'exists'; linked: boolean }
+  | { status: 'failed'; message: string };
+
 /** Everything that the hotfix board does on GitHub in the repository of the release lines. */
 export interface HotfixGithub extends StatusGithub, ReleaseGithub {
   branchExists(branch: string): Promise<boolean>;
   comment(issue: number, body: string): Promise<{ url: string }>;
+  /** Makes `branch` from the head of `from` as a linked branch of the issue, when the branch does not exist yet. */
+  linkedBranch(issue: number, branch: string, from: string): Promise<LinkedBranchResult>;
+}
+
+const LINKED_BRANCH_QUERY = `
+  query ($owner: String!, $repo: String!, $issue: Int!, $from: String!) {
+    repository(owner: $owner, name: $repo) {
+      id
+      issue(number: $issue) { id linkedBranches(first: 50) { nodes { ref { name } } } }
+      ref(qualifiedName: $from) { target { oid } }
+    }
+  }`;
+
+const CREATE_LINKED_BRANCH = `
+  mutation ($repositoryId: ID!, $issueId: ID!, $oid: GitObjectID!, $name: String!) {
+    createLinkedBranch(input: { repositoryId: $repositoryId, issueId: $issueId, oid: $oid, name: $name }) {
+      linkedBranch { ref { name target { oid } } }
+    }
+  }`;
+
+interface LinkedBranchData {
+  repository: {
+    id: string;
+    issue: { id: string; linkedBranches: { nodes: Array<{ ref: { name: string } | null }> } } | null;
+    ref: { target: { oid: string } } | null;
+  } | null;
 }
 
 function notFound(error: unknown): boolean {
@@ -40,16 +78,17 @@ function pullState(pull: { state: string; merged_at?: string | null }): HotfixPu
 export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: string): HotfixGithub {
   const client = clientFor(app, repository.owner);
   const repo = { owner: repository.owner, repo: repository.repo };
+  const branchExists = async (branch: string): Promise<boolean> => {
+    try {
+      await (await client()).rest.git.getRef({ ...repo, ref: `heads/${branch}` });
+      return true;
+    } catch (error) {
+      if (notFound(error)) return false;
+      throw error;
+    }
+  };
   return {
-    async branchExists(branch) {
-      try {
-        await (await client()).rest.git.getRef({ ...repo, ref: `heads/${branch}` });
-        return true;
-      } catch (error) {
-        if (notFound(error)) return false;
-        throw error;
-      }
-    },
+    branchExists,
     async getIssue(number) {
       try {
         const { data } = await (await client()).rest.issues.get({ ...repo, issue_number: number });
@@ -72,6 +111,27 @@ export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: s
     async comment(issue, body) {
       const { data } = await (await client()).rest.issues.createComment({ ...repo, issue_number: issue, body });
       return { url: data.html_url };
+    },
+    async linkedBranch(issue, branch, from) {
+      const octokit = await client();
+      const read = () => octokit.graphql<LinkedBranchData>(LINKED_BRANCH_QUERY, { owner: repo.owner, repo: repo.repo, issue, from: `refs/heads/${from}` });
+      const isLinked = (data: LinkedBranchData) => (data.repository?.issue?.linkedBranches.nodes ?? []).some(node => node.ref?.name === branch);
+      const data = await read();
+      const found = data.repository;
+      if (!found?.issue) return { status: 'failed', message: `There is no issue #${issue} in ${repo.owner}/${repo.repo}.` };
+      if (await branchExists(branch)) return { status: 'exists', linked: isLinked(data) };
+      if (!found.ref) return { status: 'failed', message: `The branch ${from} does not exist in ${repo.owner}/${repo.repo}.` };
+      const created = await octokit.graphql<{ createLinkedBranch: { linkedBranch: { ref: { target: { oid: string } } | null } | null } }>(CREATE_LINKED_BRANCH, {
+        repositoryId: found.id,
+        issueId: found.issue.id,
+        oid: found.ref.target.oid,
+        name: branch,
+      });
+      const sha = created.createLinkedBranch.linkedBranch?.ref?.target.oid;
+      if (sha) return { status: 'created', sha };
+      // GitHub answers null when it did not link the branch. It can still have made the branch.
+      if (await branchExists(branch)) return { status: 'exists', linked: isLinked(await read()) };
+      return { status: 'failed', message: `GitHub did not make the linked branch ${branch}.` };
     },
     async pullRequestsFrom(head) {
       const octokit = await client();
