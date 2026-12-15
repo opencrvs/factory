@@ -99,6 +99,51 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 | `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` | `2` | Automated agent runs at the same time. Minimum 1. |
 | `MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT` | `1` | Extra slots for replies from people in GitHub. |
 | `FACTORY_SESSION_MAX_IDLE_DAYS` | `7` | At start, delete the session folders that had no change for this many days. `0` turns it off. |
+| `FACTORY_HOTFIX_LINES` | — | The supported release lines of the hotfix board, oldest first, such as `2.0.x,2.1.x`. Without it, there is no hotfix board. See [The hotfix board](#the-hotfix-board). |
+| `FACTORY_HOTFIX_REPOSITORY` | `opencrvs/opencrvs-core` | The repository of the release lines. |
+| `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
+| `FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY` | `opencrvs/documentation` | The repository of the release notes. |
+| `FACTORY_HOTFIX_SECURITY_LABEL` | `security` | The label of a security issue, compared without case. |
+
+### The hotfix board
+
+The hotfix board runs the hotfix process for opencrvs-core. People review and merge every pull request. The factory never merges a pull request.
+
+1. A hotfix issue has one label `hotfix:<line>` for the oldest supported line that needs the fix, for example `hotfix:2.0.x`. An intake route sends it to **Check**.
+2. **Check** rejects an issue with no version, more than one version or a version that is not supported. It writes the reason on the issue and moves the card to **Canceled**. A correct issue goes to **Planning**. A person approves the plan.
+3. **Building** opens the original pull request from `hotfix/<issue>-<line without dots>` (for example `hotfix/14194-20x`) into `release/<line>`, with an entry in `CHANGELOG.md`. **Review** reviews it.
+4. When a person merges it, the card goes to **Forward merge**. The factory cherry-picks the original commit with `git cherry-pick -x` to each newer supported line and to `develop`, resolves the conflicts, and opens one pull request for each (`hotfix/<issue>-into-21x`, `hotfix/<issue>-into-develop`).
+5. The card waits in **Waiting for merges**. It goes to **Done** when every pull request is merged, the one into `develop` too. A pull request that a person closes without a merge sends the card to **Needs a person**.
+6. To release a line, add a card with **New card** on the hotfix board, name it `Release <line>` (for example `Release 2.0.x`), and move it to **Release**. The factory checks the version, the tag, the draft release and `CHANGELOG.md`, makes the tag `v<version>`, publishes the draft release with the notes of `CHANGELOG.md`, and opens a pull request with the release notes in the documentation repository. `init-release.yml` then starts the next patch, and GitHub CI builds the packages and images.
+
+`hotfix/rules.ts` moves the cards when the pull requests merge or close. It reads the pull requests on GitHub by their branch names. `hotfix/tools.ts` gives the agents the tools `hotfix_check_issue`, `hotfix_status`, `hotfix_skip_target`, `hotfix_release` and `hotfix_release_notes`. The tools that change something work only from the session of the right card in the right stage.
+
+Before you turn the board on:
+
+- `forward-merge-release-lines.yml` in opencrvs-core must not run on `push`. Otherwise it opens a second pull request for each fix (decision D1 of the spec).
+- The labels `hotfix:<line>` must exist in opencrvs-core.
+- The GitHub App must be able to write the contents and pull requests of the documentation repository.
+- An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Factory cannot test a label prefix, so the routes name each label. Keep the label of a line that is no longer supported in the lists, so that Check rejects the issues that still use it.
+
+  ```json
+  { "name": "Hotfix issues go to Check", "on": ["work_item.opened"],
+    "when": { "operator": "AND", "conditions": [{ "field": "item.labels", "operator": "in", "value": ["hotfix:1.9.x", "hotfix:2.0.x", "hotfix:2.1.x"] }] },
+    "target": { "boardKey": "hotfix", "phaseKey": "check" } }
+  ```
+
+  ```json
+  { "name": "Issues labelled for a hotfix move to the hotfix board", "on": ["work_item.updated"],
+    "when": { "operator": "AND", "conditions": [{ "field": "event.labels.added", "operator": "in", "value": ["hotfix:1.9.x", "hotfix:2.0.x", "hotfix:2.1.x"] }] },
+    "target": { "boardKey": "work", "phaseKey": "check", "moveToBoardKey": "hotfix" } }
+  ```
+
+  ```json
+  { "name": "Hotfix issues closed as not planned go to Canceled", "on": ["work_item.closed"],
+    "when": { "operator": "AND", "conditions": [{ "field": "event.reason", "operator": "equals", "value": "canceled" }] },
+    "target": { "boardKey": "hotfix", "phaseKey": "canceled" } }
+  ```
+
+  The third route also keeps a hotfix card where it is when the merge into `develop` closes the issue: the merge rules move it to Done. Check each route with `POST .../intake/test` before you rely on it.
 
 ## Scripts
 

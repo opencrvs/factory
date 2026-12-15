@@ -26,6 +26,7 @@ import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
 import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL } from './boards/automations';
+import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard } from './boards/hotfix';
 import { mainBoard } from './boards/main';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
@@ -33,6 +34,11 @@ import { PgFindingStore } from './findings/store';
 import { InputGateIntegration, githubAppLabels, parseInputsOff } from './input-gate';
 import { githubAppReviewLevel, ReviewLevelIntegration } from './review-level/review-level';
 import { CORE_RISK_MAP, REQUIRED_SECTIONS } from './review-level/risk-map';
+import { checkHotfixConfig, parseHotfixConfig } from './hotfix/config';
+import { githubAppDocs, githubAppHotfix, type HotfixGithub } from './hotfix/github';
+import { factoryCardOf, HotfixIntegration } from './hotfix/integration';
+import { hotfixGithubRules } from './hotfix/rules';
+import { readHotfixStatus } from './hotfix/status';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -127,6 +133,15 @@ const githubAppSlug = requiredEnv('GITHUB_APP_SLUG');
 /** The issue author of the Factory GitHub App. The automated inputs file their issues as it. */
 const factoryAppLogin = appLogin(githubAppSlug);
 
+/**
+ * The hotfix board for the release lines of opencrvs-core (see
+ * boards/hotfix.ts and hotfix/). FACTORY_HOTFIX_LINES, such as `2.0.x,2.1.x`,
+ * turns it on. At start the factory checks the lines and their branches. When
+ * the check fails, it logs an error and does not start the hotfix board.
+ */
+const hotfixConfig = parseHotfixConfig(process.env);
+let hotfixReady = false;
+
 const github = new GithubIntegration({
   appId: requiredEnv('GITHUB_APP_ID'),
   privateKey: requiredEnv('GITHUB_APP_PRIVATE_KEY'),
@@ -134,7 +149,44 @@ const github = new GithubIntegration({
   clientSecret: requiredEnv('GITHUB_APP_CLIENT_SECRET'),
   slug: githubAppSlug,
   webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
+  // A hotfix card has an original pull request and forward-merge pull
+  // requests. These rules move it when they merge or close (see
+  // hotfix/rules.ts). The cards of the other boards keep Factory's rules.
+  ...(hotfixConfig
+    ? {
+        rules: hotfixGithubRules({
+          boardKey: HOTFIX_BOARD_KEY,
+          repository: `${hotfixConfig.repository.owner}/${hotfixConfig.repository.repo}`,
+          phases: HOTFIX_PHASES,
+          status: issue => readHotfixStatus(hotfixConfig, hotfixGithub!, issue),
+          enabled: () => hotfixReady,
+        }),
+      }
+    : {}),
 });
+
+const hotfixGithub: HotfixGithub | null = hotfixConfig ? githubAppHotfix(github, hotfixConfig.repository, factoryAppLogin) : null;
+if (hotfixConfig && hotfixGithub) {
+  const problems = await checkHotfixConfig(hotfixConfig, branch => hotfixGithub.branchExists(branch));
+  hotfixReady = problems.length === 0;
+  if (hotfixReady) console.info(`[hotfix] The hotfix board is on for ${hotfixConfig.supportedLines.join(', ')} and ${hotfixConfig.finalTarget}.`);
+  else console.error(`[hotfix] The hotfix board does not start, because FACTORY_HOTFIX_LINES is not correct:\n- ${problems.join('\n- ')}`);
+}
+
+/** The hotfix tools for the agents: only when the configuration is correct. */
+function hotfixIntegrations(): FactoryIntegration[] {
+  if (!hotfixConfig || !hotfixGithub || !hotfixReady) return [];
+  return [
+    new HotfixIntegration({
+      config: hotfixConfig,
+      github: hotfixGithub,
+      docs: githubAppDocs(github, hotfixConfig.documentationRepository),
+      boardKey: HOTFIX_BOARD_KEY,
+      phases: HOTFIX_PHASES,
+      cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
+    }),
+  ];
+}
 
 /**
  * The automated inputs, such as the flaky E2E input, file each problem that
@@ -229,6 +281,9 @@ export const factory = new MastraFactory({
       map: CORE_RISK_MAP,
       sections: REQUIRED_SECTIONS,
     }),
+    // The agent tools of the hotfix board: check an issue, read the status
+    // of its pull requests, skip a target, and release a line (see hotfix/).
+    ...hotfixIntegrations(),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
@@ -250,12 +305,13 @@ export const factory = new MastraFactory({
 
 const preparedArgs = await factory.prepare();
 
-// The Main board for the issues of people, and the Automations board for the
-// issues of the automated inputs (see boards/). Each start writes them into
-// every project, so edits to them in the Factory UI are lost at the next start.
-// Factory refuses a board that removes a phase while a card is in it. Then the
-// project keeps its stored board, and the server still starts.
-for (const board of [mainBoard(), automationsBoard()]) {
+// The Main board for the issues of people, the Automations board for the
+// issues of the automated inputs, and the Hotfix board when its configuration
+// is correct (see boards/). Each start writes them into every project, so
+// edits to them in the Factory UI are lost at the next start. Factory refuses
+// a board that removes a phase while a card is in it. Then the project keeps
+// its stored board, and the server still starts.
+for (const board of [mainBoard(), automationsBoard(), ...(hotfixConfig && hotfixReady ? [hotfixBoard(hotfixConfig)] : [])]) {
   try {
     await factory.upsertBoard(board, { projects: 'all' });
   } catch (error) {
