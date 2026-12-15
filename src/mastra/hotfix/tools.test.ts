@@ -3,9 +3,23 @@ import { describe, test } from 'node:test';
 
 import { HOTFIX_BOARD_KEY } from '../boards/hotfix.ts';
 import { REJECTED_MARKER } from './issue.ts';
+import { DISCLOSED_MARKER, savedPatches } from './security.ts';
 import { readHotfixStatus, skipMarker } from './status.ts';
-import { CONFIG, FakeCore, FakeDocs, pull } from './test-support.ts';
-import { checkIssueTool, createHotfixTools, lineOfReleaseCard, nextSteps, prepareBranchTool, releaseNotesTool, releaseTool, skipTargetTool, type BoundCard, type HotfixToolsOptions } from './tools.ts';
+import { CONFIG, fakeSecurity, FakeCore, FakeDocs, pull, SECURITY_CONFIG } from './test-support.ts';
+import {
+  checkIssueTool,
+  createHotfixTools,
+  discloseTool,
+  lineOfReleaseCard,
+  nextSteps,
+  prepareBranchTool,
+  releaseNotesTool,
+  releaseTool,
+  savePatchTool,
+  skipTargetTool,
+  type BoundCard,
+  type HotfixToolsOptions,
+} from './tools.ts';
 
 const ISSUE_URL = 'https://github.com/opencrvs/opencrvs-core/issues/14194';
 
@@ -19,13 +33,26 @@ function setup(card: BoundCard | null = null): { options: HotfixToolsOptions; gi
     github,
     docs,
     boardKey: HOTFIX_BOARD_KEY,
-    phases: { check: 'check', build: 'execute', forwardMerge: 'forward-merge', release: 'release' },
+    phases: { check: 'check', build: 'execute', forwardMerge: 'forward-merge', release: 'release', disclose: 'disclose' },
     cardOf: async () => card,
   };
   return { options, github, docs };
 }
 
 const issueCard = (stage: string, issueUrl = ISSUE_URL): BoundCard => ({ board: 'hotfix', stage, title: 'Fix the thing', issueUrl });
+
+const SECURITY_URL = 'https://github.com/opencrvs/security/issues/137';
+const securityCard = (stage: string): BoundCard => issueCard(stage, SECURITY_URL);
+const PATCH = 'From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] Serve only known files\n\n```ts\nconst x = 1;\n```\n';
+
+/** The tools with the security mode on, and the security issue #137 for 2.0.x. */
+function securitySetup(card: BoundCard | null = null) {
+  const { options, github, docs } = setup(card);
+  const security = fakeSecurity();
+  security.issues.issues.set(137, { number: 137, labels: ['hotfix:2.0.x'], body: 'The details of the vulnerability.' });
+  const securityOptions: HotfixToolsOptions = { ...options, config: SECURITY_CONFIG, security: security.sites };
+  return { options: securityOptions, github, docs, ...security };
+}
 const releaseCard = (stage = 'release', title = 'Release 2.0.x'): BoundCard => ({ board: 'hotfix', stage, title, issueUrl: null });
 
 describe('hotfix_check_issue', () => {
@@ -160,6 +187,117 @@ describe('hotfix_release', () => {
   });
 });
 
+describe('the security mode', () => {
+  test('checks a security card in the security repository, and sends its pull requests to the embargo repository', async () => {
+    const { options, issues, github } = securitySetup();
+    const result = await checkIssueTool(options, securityCard('check'), 137);
+    assert.ok(result.ok);
+    assert.equal(result.security, true);
+    assert.equal(result.embargo, true);
+    assert.equal(result.codeRepository, 'opencrvs/opencrvs-embargo');
+    assert.equal(result.original.head, 'hotfix/137-20x');
+    // The rejection comment goes on the security issue, never on opencrvs-core.
+    issues.issues.set(138, { number: 138, labels: [], body: null });
+    const rejected = await checkIssueTool(options, issueCard('check', 'https://github.com/opencrvs/security/issues/138'), 138);
+    assert.ok(!rejected.ok);
+    assert.match(rejected.commentUrl ?? '', /^https:\/\/github.com\/opencrvs\/security\/issues\/138/);
+    assert.equal(github.comments.size, 0);
+  });
+
+  test('brings the embargo line up to date before it makes the branch in the embargo repository, linked to the security issue', async () => {
+    const { options, github, embargo } = securitySetup();
+    embargo.branches.set('release/2.0.x', 'old-20x');
+    const first = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.equal(first.ok, false);
+    assert.equal(first.sync?.status, 'sync-needed');
+    assert.match(first.next!, /git fetch https:\/\/github.com\/opencrvs\/opencrvs-core.git \+refs\/heads\/release\/2.0.x:refs\/remotes\/core\/release\/2.0.x/);
+    assert.match(first.next!, /git push origin HEAD:refs\/heads\/release\/2.0.x$/);
+    assert.doesNotMatch(first.next!, /--force|push -f/);
+    assert.deepEqual(embargo.calls, []);
+    // The agent ran the command: the embargo line now has the head of the line in opencrvs-core.
+    embargo.branches.set('release/2.0.x', 'merged-20x');
+    embargo.extraCommits.add('sha-20x');
+    embargo.contains.set('merged-20x', new Set(['sha-20x', 'old-20x']));
+    const second = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.equal(second.ok, true);
+    assert.equal(second.repository, 'opencrvs/opencrvs-embargo');
+    assert.deepEqual(second.result, { status: 'created', sha: 'merged-20x' });
+    assert.deepEqual(embargo.calls, ['linked branch hotfix/137-20x from release/2.0.x for opencrvs/security#137']);
+    assert.deepEqual(github.calls, []);
+    assert.match(second.message, /Never push this fix to opencrvs\/opencrvs-core/);
+  });
+
+  test('keeps a patch for a public repository with no private copy on the security issue, one time', async () => {
+    const { options, issues, countryconfig } = securitySetup();
+    const card = securityCard('execute');
+    const input = { issue: 137, repository: 'opencrvs/opencrvs-countryconfig', base: 'release/2.0.x', patch: PATCH };
+    assert.equal((await savePatchTool(options, card, { ...input, repository: 'opencrvs/opencrvs-core' })).ok, false);
+    assert.equal((await savePatchTool(options, card, { ...input, base: 'release/9.9.x' })).ok, false);
+    assert.equal((await savePatchTool(options, card, { ...input, patch: 'not a patch' })).ok, false);
+    assert.equal((await savePatchTool(options, securityCard('planning'), input)).ok, false);
+    const saved = await savePatchTool(options, card, input);
+    assert.equal(saved.ok, true);
+    assert.deepEqual(savedPatches(issues.comments.get(137)!), [{ repository: 'opencrvs/opencrvs-countryconfig', base: 'release/2.0.x', patch: PATCH }]);
+    await savePatchTool(options, card, input);
+    assert.equal(issues.comments.get(137)!.length, 1);
+    assert.deepEqual(countryconfig.calls, []);
+    // A public hotfix keeps no patches.
+    assert.equal((await savePatchTool(options, issueCard('execute'), { ...input, issue: 14194 })).ok, false);
+  });
+
+  test('discloses only from Disclose, only when every pull request in the embargo repository is merged, and records it one time', async () => {
+    const { options, issues, embargo, github } = securitySetup();
+    embargo.commits.set('m20', { sha: 'm20', message: 'Fix', parents: ['p'] });
+    embargo.commits.set('m21', { sha: 'm21', message: 'Fix', parents: ['p'] });
+    embargo.commits.set('mdev', { sha: 'mdev', message: 'Merge', parents: ['p', 'q'] });
+    embargo.pulls.push(
+      pull({ number: 5, base: 'release/2.0.x', head: 'hotfix/137-20x', state: 'merged', mergeCommitSha: 'm20' }),
+      pull({ number: 6, base: 'release/2.1.x', head: 'hotfix/137-into-21x', state: 'merged', mergeCommitSha: 'm21' }),
+      pull({ number: 7, base: 'develop', head: 'hotfix/137-into-develop', state: 'open' }),
+    );
+    assert.equal((await discloseTool(options, securityCard('disclosure'), { issue: 137 })).ok, false);
+    const early = await discloseTool(options, securityCard('disclose'), { issue: 137 });
+    assert.equal(early.ok, false);
+    assert.match(early.message, /#7 into develop \(open\)/);
+    assert.equal(issues.comments.get(137), undefined);
+
+    embargo.pulls[2] = { ...embargo.pulls[2]!, state: 'merged', mergeCommitSha: 'mdev' };
+    await savePatchTool(options, securityCard('execute'), { issue: 137, repository: 'opencrvs/opencrvs-countryconfig', base: 'release/2.0.x', patch: PATCH });
+    const disclosed = await discloseTool(options, securityCard('disclose'), { issue: 137 });
+    assert.equal(disclosed.ok, true);
+    assert.ok(disclosed.commentUrl);
+    assert.deepEqual(
+      disclosed.targets!.map(target => `${target.repository} ${target.base} ${target.head}`),
+      [
+        'opencrvs/opencrvs-core release/2.0.x security/137-20x',
+        'opencrvs/opencrvs-core release/2.1.x security/137-21x',
+        'opencrvs/opencrvs-core develop security/137-develop',
+        'opencrvs/opencrvs-countryconfig release/2.0.x security/137-20x',
+      ],
+    );
+    const [original, , develop, countryconfig] = disclosed.targets!;
+    assert.equal(original!.title, 'Security fix for 2.0.x');
+    assert.match(original!.next, /git fetch https:\/\/github.com\/opencrvs\/opencrvs-embargo.git m20 /);
+    assert.match(original!.next, /git cherry-pick m20/);
+    assert.match(original!.next, /gh pr create --repo opencrvs\/opencrvs-core --base release\/2.0.x --head security\/137-20x/);
+    assert.match(develop!.next, /git cherry-pick -m 1 mdev/);
+    assert.equal(countryconfig!.patchText, PATCH);
+    // A second run records the disclosure no second time.
+    const again = await discloseTool(options, securityCard('disclose'), { issue: 137 });
+    assert.equal(again.ok, true);
+    assert.equal(again.commentUrl, undefined);
+    assert.equal(issues.comments.get(137)!.filter(body => body.includes(DISCLOSED_MARKER)).length, 1);
+    assert.deepEqual(github.calls, []);
+  });
+
+  test('refuses to disclose a public hotfix', async () => {
+    const { options } = securitySetup();
+    const result = await discloseTool(options, issueCard('disclose'), { issue: 14194 });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /public hotfix/);
+  });
+});
+
 describe('createHotfixTools', () => {
   test('gives the six tools, and the session decides the card', async () => {
     const { options, github } = setup(issueCard('check', 'https://github.com/opencrvs/opencrvs-core/issues/1'));
@@ -169,5 +307,19 @@ describe('createHotfixTools', () => {
     assert.equal(result.ok, false);
     assert.ok(result.commentUrl);
     assert.equal(github.comments.get(1)?.length, 1);
+  });
+
+  test('gives the two tools of the security mode only when it is on', () => {
+    const { options } = securitySetup();
+    assert.deepEqual(Object.keys(createHotfixTools(options)).sort(), [
+      'hotfix_check_issue',
+      'hotfix_disclose',
+      'hotfix_prepare_branch',
+      'hotfix_release',
+      'hotfix_release_notes',
+      'hotfix_save_patch',
+      'hotfix_skip_target',
+      'hotfix_status',
+    ]);
   });
 });

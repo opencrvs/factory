@@ -25,6 +25,37 @@ export interface HotfixConfig {
   documentationRepository: RepositoryRef;
   /** The label of a security issue. The factory compares labels without case. */
   securityLabel: string;
+  /** The security mode. Null or absent when it is off. */
+  security?: SecurityConfig | null;
+}
+
+/**
+ * The security mode of the hotfix board. A hotfix issue in the security
+ * repository is a vulnerability that is not public yet. The factory fixes it
+ * in the private embargo repository, and opens the pull requests in the
+ * public repositories only when a person moves the card to Disclose.
+ */
+export interface SecurityConfig {
+  /** The private repository of the security issues, for example opencrvs/security. */
+  issues: RepositoryRef;
+  /** The private copy of the repository of the release lines, for example opencrvs/opencrvs-embargo. */
+  embargo: RepositoryRef;
+  /**
+   * Public repositories with no private copy, for example
+   * opencrvs/opencrvs-countryconfig. The factory keeps a change to them as a
+   * patch on the security issue until the disclosure.
+   */
+  patchRepositories: RepositoryRef[];
+}
+
+/** `owner/repo`. */
+export function repositoryName(repository: RepositoryRef): string {
+  return `${repository.owner}/${repository.repo}`;
+}
+
+/** True when `name` (`owner/repo`) is `repository`. GitHub names compare without case. */
+export function sameRepository(repository: RepositoryRef, name: string): boolean {
+  return repositoryName(repository).toLowerCase() === name.toLowerCase();
 }
 
 /** The prefix of the label that gives the version of a hotfix issue: `hotfix:2.0.x`. */
@@ -90,6 +121,11 @@ function parseRepository(name: string, raw: string | undefined, fallback: Reposi
  * - FACTORY_HOTFIX_FINAL_TARGET: default `develop`.
  * - FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY: default `opencrvs/documentation`.
  * - FACTORY_HOTFIX_SECURITY_LABEL: default `security`.
+ * - FACTORY_HOTFIX_SECURITY: `off` turns the security mode off. Default: on.
+ * - FACTORY_HOTFIX_SECURITY_REPOSITORY: default `opencrvs/security`.
+ * - FACTORY_HOTFIX_EMBARGO_REPOSITORY: default `opencrvs/opencrvs-embargo`.
+ * - FACTORY_HOTFIX_PATCH_REPOSITORIES: separated by commas, default
+ *   `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland`. An empty value means none.
  *
  * It does not check the lines. Use lineProblems() and checkHotfixConfig() for that.
  */
@@ -108,7 +144,62 @@ export function parseHotfixConfig(env: Record<string, string | undefined>): Hotf
       repo: 'documentation',
     }),
     securityLabel: env.FACTORY_HOTFIX_SECURITY_LABEL?.trim() || 'security',
+    security: parseSecurityConfig(env),
   };
+}
+
+const DEFAULT_PATCH_REPOSITORIES = 'opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland';
+
+function parseSecurityConfig(env: Record<string, string | undefined>): SecurityConfig | null {
+  const mode = env.FACTORY_HOTFIX_SECURITY?.trim().toLowerCase();
+  if (mode === 'off' || mode === 'false' || mode === '0') return null;
+  const patches = env.FACTORY_HOTFIX_PATCH_REPOSITORIES ?? DEFAULT_PATCH_REPOSITORIES;
+  return {
+    issues: parseRepository('FACTORY_HOTFIX_SECURITY_REPOSITORY', env.FACTORY_HOTFIX_SECURITY_REPOSITORY, { owner: 'opencrvs', repo: 'security' }),
+    embargo: parseRepository('FACTORY_HOTFIX_EMBARGO_REPOSITORY', env.FACTORY_HOTFIX_EMBARGO_REPOSITORY, { owner: 'opencrvs', repo: 'opencrvs-embargo' }),
+    patchRepositories: patches
+      .split(',')
+      .map(name => name.trim())
+      .filter(Boolean)
+      .map(name => parseRepository('FACTORY_HOTFIX_PATCH_REPOSITORIES', name, { owner: '', repo: '' })),
+  };
+}
+
+/**
+ * Checks the security mode when the factory starts: the embargo repository
+ * has the branch of each line and the final target, and the factory can read
+ * the security repository and each patch repository. Returns the problems,
+ * and the patch repositories that the factory can read. When there is a
+ * problem, the factory turns only the security mode off.
+ */
+export async function checkSecurityConfig(
+  config: HotfixConfig,
+  security: SecurityConfig,
+  github: { branchExists: (repository: RepositoryRef, branch: string) => Promise<boolean>; canRead: (repository: RepositoryRef) => Promise<boolean> },
+): Promise<{ problems: string[]; warnings: string[]; patchRepositories: RepositoryRef[] }> {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  const read = async (repository: RepositoryRef): Promise<boolean> => {
+    try {
+      return await github.canRead(repository);
+    } catch {
+      return false;
+    }
+  };
+  if (!(await read(security.issues))) problems.push(`The factory cannot read ${repositoryName(security.issues)}. Give the GitHub App access to it.`);
+  for (const branch of [...config.supportedLines.map(lineBranch), config.finalTarget]) {
+    try {
+      if (!(await github.branchExists(security.embargo, branch))) problems.push(`The branch ${branch} does not exist in ${repositoryName(security.embargo)}.`);
+    } catch (error) {
+      problems.push(`Could not read the branch ${branch} of ${repositoryName(security.embargo)}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const patchRepositories: RepositoryRef[] = [];
+  for (const repository of security.patchRepositories) {
+    if (await read(repository)) patchRepositories.push(repository);
+    else warnings.push(`The factory cannot read ${repositoryName(repository)}, so it keeps no patches for it.`);
+  }
+  return { problems, warnings, patchRepositories };
 }
 
 /**

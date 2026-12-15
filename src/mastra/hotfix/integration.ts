@@ -4,6 +4,7 @@ import type { FactoryIntegration, IntegrationTools } from '@mastra/factory';
 import { findSessionRunBinding } from '@mastra/factory/rules/binding-context';
 import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-items/base';
 
+import { repositoryName } from './config.ts';
 import { createHotfixTools, type BoundCard, type HotfixToolsOptions } from './tools.ts';
 
 /**
@@ -30,14 +31,21 @@ export class HotfixIntegration implements FactoryIntegration {
   }
 
   diagnostics(): Record<string, unknown> {
-    const { config, boardKey } = this.#options;
+    const { config, boardKey, security } = this.#options;
     return {
       configured: true,
       boardKey,
-      repository: `${config.repository.owner}/${config.repository.repo}`,
+      repository: repositoryName(config.repository),
       supportedLines: config.supportedLines,
       finalTarget: config.finalTarget,
-      documentationRepository: `${config.documentationRepository.owner}/${config.documentationRepository.repo}`,
+      documentationRepository: repositoryName(config.documentationRepository),
+      security: security
+        ? {
+            issues: repositoryName(security.config.issues),
+            embargo: repositoryName(security.config.embargo),
+            patchRepositories: security.config.patchRepositories.map(repositoryName),
+          }
+        : null,
     };
   }
 }

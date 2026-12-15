@@ -34,10 +34,11 @@ import { PgFindingStore } from './findings/store';
 import { InputGateIntegration, githubAppLabels, parseInputsOff } from './input-gate';
 import { githubAppReviewLevel, ReviewLevelIntegration } from './review-level/review-level';
 import { CORE_RISK_MAP, REQUIRED_SECTIONS } from './review-level/risk-map';
-import { checkHotfixConfig, parseHotfixConfig } from './hotfix/config';
+import { checkHotfixConfig, checkSecurityConfig, parseHotfixConfig, repositoryName, type HotfixConfig, type RepositoryRef, type SecurityConfig } from './hotfix/config';
 import { githubAppDocs, githubAppHotfix, type HotfixGithub } from './hotfix/github';
 import { factoryCardOf, HotfixIntegration } from './hotfix/integration';
 import { hotfixGithubRules } from './hotfix/rules';
+import { issueRefOf, readSecurityStatus, type SecuritySites } from './hotfix/security';
 import { readHotfixStatus } from './hotfix/status';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
@@ -139,9 +140,15 @@ const factoryAppLogin = appLogin(githubAppSlug);
  * boards/hotfix.ts and hotfix/). FACTORY_HOTFIX_LINES, such as `2.0.x,2.1.x`,
  * turns it on. At start the factory checks the lines and their branches. When
  * the check fails, it logs an error and does not start the hotfix board.
+ *
+ * The security mode (hotfix/security.ts) is on by default. It takes the
+ * hotfix issues of opencrvs/security and keeps their fixes in
+ * opencrvs/opencrvs-embargo until a person moves the card to Disclose. When
+ * its check fails, only the security mode is off.
  */
 const hotfixConfig = parseHotfixConfig(process.env);
 let hotfixReady = false;
+let hotfixSecurity: SecuritySites | null = null;
 
 const github = new GithubIntegration({
   appId: requiredEnv('GITHUB_APP_ID'),
@@ -151,15 +158,19 @@ const github = new GithubIntegration({
   slug: githubAppSlug,
   webhookSecret: requiredEnv('GITHUB_APP_WEBHOOK_SECRET'),
   // A hotfix card has an original pull request and forward-merge pull
-  // requests. These rules move it when they merge or close (see
+  // requests, and a security card also the public pull requests of its
+  // disclosure. These rules move it when they merge or close (see
   // hotfix/rules.ts). The cards of the other boards keep Factory's rules.
   ...(hotfixConfig
     ? {
         rules: hotfixGithubRules({
           boardKey: HOTFIX_BOARD_KEY,
-          repository: `${hotfixConfig.repository.owner}/${hotfixConfig.repository.repo}`,
           phases: HOTFIX_PHASES,
-          status: issue => readHotfixStatus(hotfixConfig, hotfixGithub!, issue),
+          issueOf: item => issueRefOf(item?.url, hotfixConfig, hotfixSecurity?.config),
+          status: issue =>
+            issue.security && hotfixSecurity
+              ? readSecurityStatus(hotfixConfig, hotfixGithub!, hotfixSecurity, issue.number)
+              : readHotfixStatus(hotfixConfig, hotfixGithub!, issue.number),
           enabled: () => hotfixReady,
         }),
       }
@@ -172,6 +183,39 @@ if (hotfixConfig && hotfixGithub) {
   hotfixReady = problems.length === 0;
   if (hotfixReady) console.info(`[hotfix] The hotfix board is on for ${hotfixConfig.supportedLines.join(', ')} and ${hotfixConfig.finalTarget}.`);
   else console.error(`[hotfix] The hotfix board does not start, because FACTORY_HOTFIX_LINES is not correct:\n- ${problems.join('\n- ')}`);
+  if (hotfixReady && hotfixConfig.security) hotfixSecurity = await startSecurityMode(hotfixConfig, hotfixConfig.security);
+}
+
+/**
+ * Checks the security mode and makes its GitHub clients. Returns null, and
+ * logs why, when the factory cannot read the security repository or the
+ * embargo repository does not have the branches of the lines.
+ */
+async function startSecurityMode(config: HotfixConfig, security: SecurityConfig): Promise<SecuritySites | null> {
+  const client = (repository: RepositoryRef) => githubAppHotfix(github, repository, factoryAppLogin);
+  const { problems, warnings, patchRepositories } = await checkSecurityConfig(config, security, {
+    branchExists: (repository, branch) => client(repository).branchExists(branch),
+    canRead: repository => client(repository).canRead(),
+  });
+  for (const warning of warnings) console.warn(`[hotfix] ${warning}`);
+  if (problems.length > 0) {
+    console.error(`[hotfix] The security mode of the hotfix board does not start:\n- ${problems.join('\n- ')}`);
+    return null;
+  }
+  const patches = new Map(patchRepositories.map(repository => [repositoryName(repository).toLowerCase(), client(repository)] as const));
+  const patchNames = patchRepositories.map(repositoryName).join(', ') || 'none';
+  console.info(`[hotfix] The security mode is on: the issues of ${repositoryName(security.issues)} are fixed in ${repositoryName(security.embargo)} until the disclosure. Patch repositories: ${patchNames}.`);
+  return {
+    config: { ...security, patchRepositories },
+    issues: client(security.issues),
+    embargo: client(security.embargo),
+    patch: name => patches.get(name.toLowerCase()) ?? null,
+  };
+}
+
+/** The configuration of the hotfix board as it runs: the security mode only when its check passed. */
+function runningHotfixConfig(config: HotfixConfig): HotfixConfig {
+  return { ...config, security: hotfixSecurity?.config ?? null };
 }
 
 /** The hotfix tools for the agents: only when the configuration is correct. */
@@ -179,9 +223,10 @@ function hotfixIntegrations(): FactoryIntegration[] {
   if (!hotfixConfig || !hotfixGithub || !hotfixReady) return [];
   return [
     new HotfixIntegration({
-      config: hotfixConfig,
+      config: runningHotfixConfig(hotfixConfig),
       github: hotfixGithub,
       docs: githubAppDocs(github, hotfixConfig.documentationRepository),
+      security: hotfixSecurity,
       boardKey: HOTFIX_BOARD_KEY,
       phases: HOTFIX_PHASES,
       cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
@@ -317,7 +362,7 @@ const preparedArgs = await factory.prepare();
 // edits to them in the Factory UI are lost at the next start. Factory refuses
 // a board that removes a phase while a card is in it. Then the project keeps
 // its stored board, and the server still starts.
-for (const board of [mainBoard(), automationsBoard(), ...(hotfixConfig && hotfixReady ? [hotfixBoard(hotfixConfig)] : [])]) {
+for (const board of [mainBoard(), automationsBoard(), ...(hotfixConfig && hotfixReady ? [hotfixBoard(runningHotfixConfig(hotfixConfig))] : [])]) {
   try {
     await factory.upsertBoard(board, { projects: 'all' });
   } catch (error) {

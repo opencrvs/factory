@@ -1,6 +1,6 @@
 ---
 name: opencrvs-hotfix-forward-merge
-description: The Forward merge stage of the hotfix board. After a person merged the original hotfix pull request, cherry-pick its commit with git cherry-pick -x to each newer supported line and to develop, resolve the conflicts, and open one pull request for each target. It can run again without harm.
+description: The Forward merge stage of the hotfix board. After a person merged the original hotfix pull request, cherry-pick its commit with git cherry-pick -x to each newer supported line and to develop, resolve the conflicts, add the extra work of the plan, and open one pull request for each target. A security card does it all in opencrvs-embargo. It can run again without harm.
 ---
 
 # OpenCRVS hotfix: forward merge
@@ -21,6 +21,7 @@ Call `hotfix_status` with the issue number. It gives:
 - `forward`: one entry for each target, with its `base`, its branch `head`, and its pull request or skip.
 - `nextSteps`: what to do for each target.
 - `security`: true for a security issue.
+- `embargo` and `codeRepository`: `embargo` is true for a security card. Then every branch and pull request of this stage is in `codeRepository` (`opencrvs/opencrvs-embargo`). See "Security cards" below.
 
 The step can run again. For a target that already has an open pull request, do not open a second one. For a target that has a merged pull request or a skip, do nothing.
 
@@ -39,7 +40,8 @@ Do the targets one at a time, in the order of `forward`.
    - In `CHANGELOG.md`, put the entry under the topmost section of the target, in the correct subsection (`### Security`, `### Breaking changes`, `### Improvements` or `### Bug fixes`). On `develop`, the topmost section is the next minor version, for example `## 2.2.0 Release Candidate`.
    - If one side deleted a file, keep the file deleted, unless the fix still needs it.
 
-   Then `git add` the files and `git cherry-pick --continue`. Keep the line `(cherry picked from commit ...)` that `-x` adds. Run the tests of the fix on the target.
+   Then `git add` the files and `git cherry-pick --continue`. Keep the line `(cherry picked from commit ...)` that `-x` adds.
+   If the approved plan gives this target more work than the cherry-pick, for example a codemod on `develop`, add it now as separate commits on `<head>`. Run the tests of the fix on the target.
 4. If the change is empty after you resolved the conflicts (`git diff origin/<base>` shows nothing), the fix does not apply to the target. Run `git cherry-pick --skip` or abort, open no pull request, and call `hotfix_skip_target` with the issue, the target and the reason. A person confirms the skip on the card.
 5. Push: `git push origin <head>`. If the push is refused because the remote branch has other commits, read them first. Never delete the branch or force-push it: that removes the link to the issue and can remove commits of a person.
 6. Open the pull request:
@@ -53,14 +55,25 @@ Do the targets one at a time, in the order of `forward`.
    - No video. Link the video of the original pull request instead: "The proof is in the original pull request #<number>."
    - End with `<sub>[Factory session](<url>)</sub>`, using the `Your session` URL from the `factory-work-item` signal.
 
-   For a security issue (`security` is true), the title, the description and the section "Conflicts resolved by the factory" do not describe the vulnerability. Name the files and what you kept, not the problem that the fix solves.
+   For a security issue (`security` is true) in opencrvs-core, the title, the description and the section "Conflicts resolved by the factory" do not describe the vulnerability. Name the files and what you kept, not the problem that the fix solves.
+
+## Security cards
+
+When `embargo` is true, the vulnerability is not public, and nothing of the fix may be public before a person moves the card to Disclose.
+
+- Do all git work in the checkout of `opencrvs-embargo` at the workspace root. There `origin` is the embargo repository.
+- `hotfix_prepare_branch` first checks that the branch of the target in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it returns `sync.status: sync-needed`, run the command in `next` in the checkout of `opencrvs-embargo`, and call `hotfix_prepare_branch` again. If the merge has a conflict or the push fails, run `git merge --abort` when a merge is in progress, and report `needs-person`. Never force-push.
+- Open the pull requests with `gh pr create --repo opencrvs/opencrvs-embargo`. Instead of `Fixes #<issue>`, write `Part of opencrvs/security#<issue>` on the first line: a closing keyword would close the security issue too early.
+- The pull requests are private: the description can describe the vulnerability. The commit messages and the `CHANGELOG.md` entry cannot, because every commit becomes public at the disclosure.
+- For extra work in a patch repository (such as opencrvs-countryconfig), use `hotfix_save_patch`. Never push it.
 
 ## 3. Report the outcome
 
 Call `hotfix_status` again, and report one outcome:
 
 - `done`, when every pull request is merged already (`stage` is `all-merged`).
+- `disclosure`, for a security card when every pull request in the embargo repository is merged already (`stage` is `disclosure-wait`). The card then waits for a person to start the disclosure.
 - `needs-person`, when a pull request was closed without a merge (`stage` is `closed-unmerged`), when you skipped a target and every other pull request is merged (`stage` is `confirm-skip`), or when you could not open a pull request. Say what is missing.
-- `advance`, when each target has an open or merged pull request or a skip. The card then waits in "Waiting for merges". It goes to Done when people merged every pull request.
+- `advance`, when each target has an open or merged pull request or a skip. The card then waits in "Waiting for merges". It goes to Done when people merged every pull request, or for a security card to "Waiting for disclosure".
 
 Never report `advance` while a target has no pull request and no skip.

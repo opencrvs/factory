@@ -5,10 +5,10 @@ import { describe, test } from 'node:test';
 
 import { compileStoredBoard } from '@mastra/factory/boards/stored-board';
 
-import { CONFIG } from '../hotfix/test-support.ts';
+import { CONFIG, SECURITY_CONFIG } from '../hotfix/test-support.ts';
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard, hotfixInstructions } from './hotfix.ts';
 
-const board = hotfixBoard(CONFIG);
+const board = hotfixBoard(SECURITY_CONFIG);
 const phase = (key: string) => {
   const found = board.phases.find(candidate => candidate.key === key);
   assert.ok(found, `The board has no phase "${key}".`);
@@ -28,10 +28,10 @@ describe('the hotfix board', () => {
     assert.equal(board.name, 'Hotfix');
     assert.deepEqual(
       board.phases.map(({ key }) => key),
-      ['intake', 'check', 'planning', 'execute', 'pr-review', 'forward-merge', 'merging', 'needs-person', 'release', 'done', 'canceled'],
+      ['intake', 'check', 'planning', 'execute', 'pr-review', 'forward-merge', 'merging', 'disclosure', 'disclose', 'needs-person', 'release', 'done', 'canceled'],
     );
     assert.equal(board.phases[0]?.kind, 'resting');
-    for (const key of ['merging', 'needs-person']) assert.equal(phase(key).kind, 'resting', key);
+    for (const key of ['merging', 'disclosure', 'needs-person']) assert.equal(phase(key).kind, 'resting', key);
     // A merge sends a card to the first terminal phase, a closed pull request card to the second.
     assert.deepEqual(
       board.phases.filter(({ kind }) => kind === 'terminal').map(({ key }) => key),
@@ -57,6 +57,11 @@ describe('the hotfix board', () => {
   test('starts Check and Forward merge on their own, and Release only when a person moves a card there', () => {
     assert.equal(phase('check').autoStart, true);
     assert.equal(phase('forward-merge').autoStart, true);
+    // Disclose starts when a card enters it, and only a person moves a card there: from Waiting for disclosure or Needs a person.
+    assert.equal(phase('disclose').autoStart, true);
+    const intoDisclose = board.phases.filter(({ nextPhases }) => nextPhases?.includes('disclose')).map(({ key }) => key);
+    assert.deepEqual(intoDisclose, ['disclosure', 'needs-person']);
+    for (const { key, outcomes } of board.phases) assert.ok(!(outcomes ?? []).some(outcome => outcome.to === 'disclose'), `${key} has an outcome into Disclose`);
     assert.ok(!phase('release').autoStart);
     assert.ok(!phase('planning').autoStart);
     // A person approves every plan.
@@ -69,7 +74,8 @@ describe('the hotfix board', () => {
   test('lets the GitHub rules make their moves', () => {
     for (const from of ['execute', 'pr-review', 'needs-person']) assert.ok(phase(from).nextPhases?.includes('forward-merge'), `${from} → forward-merge`);
     assert.ok(phase('merging').nextPhases?.includes('done'));
-    for (const from of ['execute', 'pr-review', 'merging']) assert.ok(phase(from).nextPhases?.includes('needs-person'), `${from} → needs-person`);
+    for (const from of ['execute', 'pr-review', 'merging', 'disclosure']) assert.ok(phase(from).nextPhases?.includes('needs-person'), `${from} → needs-person`);
+    for (const from of ['merging', 'needs-person', 'forward-merge']) assert.ok(phase(from).nextPhases?.includes('disclosure'), `${from} → disclosure`);
     assert.ok(phase('canceled').nextPhases?.includes('check'));
   });
 
@@ -82,7 +88,7 @@ describe('the hotfix board', () => {
   });
 
   test('keeps the stage instructions within the limit of Factory, says never to merge, and each named skill exists', () => {
-    for (const [key, text] of Object.entries(hotfixInstructions(CONFIG))) {
+    for (const [key, text] of Object.entries(hotfixInstructions(SECURITY_CONFIG))) {
       assert.ok(text.length <= 1000, `${key} has ${text.length} characters`);
       assert.match(text, /Never merge a pull request/, key);
       assert.equal(phase(key).runner?.instructions, text, key);
@@ -99,6 +105,14 @@ describe('the hotfix board', () => {
     }
   });
 
+  test('names the security repositories only when the security mode is on', () => {
+    assert.match(board.description ?? '', /opencrvs\/opencrvs-embargo/);
+    assert.match(hotfixInstructions(SECURITY_CONFIG).execute, /opencrvs\/opencrvs-embargo/);
+    assert.doesNotMatch(hotfixBoard(CONFIG).description ?? '', /embargo/);
+    assert.doesNotMatch(hotfixInstructions(CONFIG).execute, /embargo/);
+    assert.doesNotThrow(() => compileStoredBoard(hotfixBoard(CONFIG)));
+  });
+
   test('names the supported lines from the configuration', () => {
     const other = hotfixBoard({ ...CONFIG, supportedLines: ['2.1.x', '2.2.x'] });
     assert.match(other.description ?? '', /2.1.x, 2.2.x/);
@@ -107,6 +121,14 @@ describe('the hotfix board', () => {
 });
 
 describe('the hotfix code and skills', () => {
+  test('never force-push and never publish the advisory', () => {
+    for (const skill of ['opencrvs-hotfix', 'opencrvs-hotfix-forward-merge', 'opencrvs-hotfix-disclose']) {
+      const text = readFileSync(join(SKILLS, skill, 'SKILL.md'), 'utf8');
+      assert.doesNotMatch(text, /push (--force|-f)\b/, skill);
+    }
+    assert.match(readFileSync(join(SKILLS, 'opencrvs-hotfix-disclose', 'SKILL.md'), 'utf8'), /Never publish, change or request the security advisory/);
+  });
+
   test('never merge a pull request', () => {
     const code = readdirSync(join(SRC, 'hotfix'))
       .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') && name !== 'test-support.ts')
@@ -114,11 +136,11 @@ describe('the hotfix code and skills', () => {
     for (const [name, text] of code) {
       assert.doesNotMatch(text, /pulls\.merge|\/merge['"`]|mergePullRequest|enablePullRequestAutoMerge|merge_method/, name);
     }
-    for (const skill of ['opencrvs-hotfix', 'opencrvs-hotfix-check', 'opencrvs-hotfix-forward-merge', 'opencrvs-hotfix-release']) {
+    for (const skill of ['opencrvs-hotfix', 'opencrvs-hotfix-check', 'opencrvs-hotfix-forward-merge', 'opencrvs-hotfix-disclose', 'opencrvs-hotfix-release']) {
       const text = readFileSync(join(SKILLS, skill, 'SKILL.md'), 'utf8');
       assert.doesNotMatch(text, /gh pr merge|--auto\b/, skill);
     }
-    for (const skill of ['opencrvs-hotfix', 'opencrvs-hotfix-forward-merge', 'opencrvs-hotfix-release']) {
+    for (const skill of ['opencrvs-hotfix', 'opencrvs-hotfix-forward-merge', 'opencrvs-hotfix-disclose', 'opencrvs-hotfix-release']) {
       assert.match(readFileSync(join(SKILLS, skill, 'SKILL.md'), 'utf8'), /Never merge a pull request/, skill);
     }
   });

@@ -1,6 +1,6 @@
 ---
 name: opencrvs-hotfix
-description: The rules for a hotfix card of the OpenCRVS factory in Planning, Building and Review. The fix goes into the release line that the issue names, through a pull request from hotfix/<issue>-<line without dots>, with a CHANGELOG.md entry. A security fix does not describe the vulnerability.
+description: The rules for a hotfix card of the OpenCRVS factory in Planning, Building and Review. The fix goes into the release line that the issue names, through a pull request from hotfix/<issue>-<line without dots>, with a CHANGELOG.md entry. A security fix does not describe the vulnerability. A security card (an issue of opencrvs/security) does all its work in the private opencrvs-embargo repository.
 ---
 
 # OpenCRVS hotfix: plan, build and review
@@ -17,15 +17,17 @@ Call `hotfix_check_issue` with the issue number. It gives:
 
 - `line`, for example `2.0.x`, and `original.base`, for example `release/2.0.x`,
 - `original.head`, the branch of the pull request, for example `hotfix/14194-20x`,
-- `security`: true when the issue has the security label or links a security advisory.
+- `security`: true when the issue has the security label or links a security advisory, and for every issue of opencrvs/security.
+- `embargo` and `codeRepository`: `embargo` is true for a security card. Then `codeRepository` is `opencrvs/opencrvs-embargo`, and the section "Security cards" below applies.
 
 If the tool rejects the issue, stop and report the outcome that goes to a person.
 
 ## Planning
 
 1. Read the code of the line, not of `develop`: `git fetch origin <base> && git checkout -B <head> origin/<base>`.
-2. Plan the smallest fix on the line. The newer lines get the same fix later by cherry-pick, so do not plan changes for them.
-3. Plan the `CHANGELOG.md` entry (see below) and a test that fails before the fix.
+2. Plan the smallest fix on the line.
+3. Give the work of each target: the line of the issue, each newer line and `develop`. Usually a newer target gets the same change by cherry-pick in Forward merge, and the plan says only that. When a target needs more, write it under that target, for example a codemod on `develop`, or the same fix in another package because the code moved. Forward merge does this work after the cherry-pick.
+4. Plan the `CHANGELOG.md` entry (see below) and a test that fails before the fix.
 
 ## Building
 
@@ -49,6 +51,24 @@ When `security` is true, the vulnerability is not public until people publish th
 - Use a short neutral title, for example "Security fix for 2.0.x".
 - The review and the `## Factory test report` comment are public too. They say only whether the fix works, not what the vulnerability is.
 
+## Security cards
+
+A card of an issue of opencrvs/security is a security card (`embargo` is true). The vulnerability is not public. Nothing of the fix becomes public until a person moves the card to Disclose, just before the release. Until then:
+
+- Do all git work in the checkout of `opencrvs-embargo`. The sandbox has a checkout of each repository of the factory at the workspace root, next to each other: `opencrvs-core`, `opencrvs-embargo`, `security` and others. In the checkout of `opencrvs-embargo`, `origin` is the embargo repository.
+- Never push a branch, open a pull request, write an issue or a comment, or upload a file in a public repository for this card: not in opencrvs-core, opencrvs-countryconfig, opencrvs-farajaland or the documentation. Never copy text of the security issue to a public place.
+- The tools do the same steps as for a public hotfix, but in `opencrvs-embargo`. The branches have the same names, and the issue number is the number in opencrvs/security.
+
+Planning: plan the work of each target as above. Also plan each change in a public repository that has no private copy (a patch repository, such as opencrvs-countryconfig), with its base branch. Docker Swarm deployments are not in the scope of a security fix unless the issue asks for it.
+
+Building:
+
+1. Call `hotfix_prepare_branch`. Before it makes the branch, it checks that the branch of the line in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it does not, it returns `sync.status: sync-needed` and a command in `next`. Run that command in the checkout of `opencrvs-embargo`: it merges the line of opencrvs-core into the line of the embargo repository, as a fast-forward when it can, and pushes without force. Then call `hotfix_prepare_branch` again. If the merge has a conflict or the push fails, run `git merge --abort` when a merge is in progress, and report the outcome that goes to a person. Never force-push.
+2. Build the fix as in Building above, in the checkout of `opencrvs-embargo`, and open the pull request with `gh pr create --repo opencrvs/opencrvs-embargo --base <base> --head <head>`.
+3. The pull request is private, so its description can describe the vulnerability and give the proof, the video and the steps to reproduce. Do not put a closing keyword (`Fixes`) for the security issue in it, because a merge into the default branch of the embargo repository would close the security issue too early. Write `Part of opencrvs/security#<issue>`. The linked branch shows the pull request on the issue.
+4. Every commit becomes public at the disclosure. So the commit messages and the `CHANGELOG.md` entry follow the rules of "Security issues" above: they do not describe the vulnerability. When countries must change or deploy something, add one sentence to the entry that says so, without the route, the file or the input that is vulnerable. For example: "Countries must also apply the change of this release to their country configuration. The security advisory gives the details."
+5. For a change in a patch repository: use its checkout at the workspace root, or clone it there (`git clone https://github.com/<owner>/<repo>.git`). Make a local branch from `origin/<base>`, commit the change with a neutral message, and call `hotfix_save_patch` with the output of `git format-patch --stdout origin/<base>..HEAD`. Never push it. The factory keeps it on the security issue and opens its pull request at the disclosure.
+
 ## Review
 
 Check also these rules:
@@ -56,4 +76,5 @@ Check also these rules:
 - The pull request goes into the line of the issue (`release/<line>`), from `hotfix/<issue>-<line without dots>`.
 - The change is only the fix and its test. It does not change the versions in `package.json`.
 - The `CHANGELOG.md` entry is under the topmost section of the line, in the correct subsection, with a link to the issue.
-- A security fix follows the security rules above. A pull request that describes the vulnerability requests changes.
+- A security fix in a public repository follows the security rules above. A pull request that describes the vulnerability requests changes.
+- For a security card, the pull request is in `opencrvs-embargo`, which is private. There the review and the test report can describe the vulnerability, and you can test with the real steps. Request changes when a commit message or the `CHANGELOG.md` entry describes the vulnerability (they become public at the disclosure), when the description has a closing keyword for the security issue, or when a part of the fix is in a public repository.

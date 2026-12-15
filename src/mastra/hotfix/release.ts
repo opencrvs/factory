@@ -108,7 +108,8 @@ export async function releaseLine(config: HotfixConfig, github: ReleaseGithub, d
   else if (!notes) problems.push(`The section "## ${version}" of CHANGELOG.md at the head of ${branch} is empty. There is nothing to release.`);
   if (problems.length > 0 || !draft || !notes) return { status: 'stopped', line, version, problems };
 
-  const open = (await github.openPullRequestsInto(branch)).filter(pull => pull.head.startsWith('hotfix/'));
+  // hotfix/: the pull requests of public hotfixes. security/: the public pull requests of a disclosed security fix.
+  const open = (await github.openPullRequestsInto(branch)).filter(pull => pull.head.startsWith('hotfix/') || pull.head.startsWith('security/'));
   if (open.length > 0 && !options.confirmOpenPullRequests) {
     return {
       status: 'needs-confirmation',

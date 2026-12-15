@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import {
+  checkSecurityIssue,
+  DISCLOSED_MARKER,
+  disclosureBranch,
+  embargoLineSync,
+  patchComment,
+  readSecurityStatus,
+  savedPatches,
+  securityStage,
+  syncCommand,
+  type SavedPatch,
+} from './security.ts';
+import type { DisclosureStatus } from './status.ts';
+import { CONFIG, FakeCore, fakeSecurity, pull, SECURITY } from './test-support.ts';
+
+describe('disclosureBranch', () => {
+  test('names the public branch after the issue and the base without dots', () => {
+    assert.equal(disclosureBranch(137, 'release/2.0.x'), 'security/137-20x');
+    assert.equal(disclosureBranch(137, 'develop'), 'security/137-develop');
+    assert.equal(disclosureBranch(137, 'feature/a.b'), 'security/137-feature-ab');
+  });
+});
+
+describe('the patches on the security issue', () => {
+  const patch = 'From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] Fix\n\n````md\n```js\ncode\n```\n````\n';
+
+  test('read back the same patch, also when it has fences of its own', () => {
+    const comment = patchComment('opencrvs/opencrvs-countryconfig', 'release/2.0.x', patch);
+    assert.match(comment, /^`{5}diff$/m);
+    assert.deepEqual(savedPatches([comment]), [{ repository: 'opencrvs/opencrvs-countryconfig', base: 'release/2.0.x', patch }]);
+  });
+
+  test('keep the latest patch for each repository and base, and ignore other comments', () => {
+    const newer = patch.replace('Fix', 'Fix again');
+    const patches = savedPatches([
+      patchComment('opencrvs/opencrvs-countryconfig', 'release/2.0.x', patch),
+      'An unrelated comment',
+      patchComment('opencrvs/opencrvs-farajaland', 'develop', patch),
+      patchComment('opencrvs/opencrvs-countryconfig', 'release/2.0.x', newer),
+      '<!-- opencrvs-factory:hotfix-patch repository=a/b base=main -->\nno fence',
+    ]);
+    assert.deepEqual(
+      patches.map((saved: SavedPatch) => [saved.repository, saved.base, saved.patch.includes('Fix again')]),
+      [
+        ['opencrvs/opencrvs-countryconfig', 'release/2.0.x', true],
+        ['opencrvs/opencrvs-farajaland', 'develop', false],
+      ],
+    );
+  });
+});
+
+describe('securityStage', () => {
+  const disclosure = (started: boolean, states: Array<'open' | 'merged' | 'closed' | null>): DisclosureStatus => ({
+    started,
+    targets: states.map((state, index) => ({
+      repository: 'opencrvs/opencrvs-core',
+      target: `t${index}`,
+      base: `b${index}`,
+      head: `security/1-b${index}`,
+      patch: false,
+      pullRequest: state ? pull({ number: index + 1, base: `b${index}`, head: `security/1-b${index}`, state }) : null,
+    })),
+  });
+
+  test('waits for the disclosure when every embargo pull request is merged, and keeps the embargo stage before', () => {
+    assert.equal(securityStage('forward-open', disclosure(false, [null])), 'forward-open');
+    assert.equal(securityStage('all-merged', disclosure(false, [null])), 'disclosure-wait');
+    assert.equal(securityStage('confirm-skip', disclosure(false, [null])), 'confirm-skip');
+  });
+
+  test('after the disclosure starts, reads the public pull requests', () => {
+    assert.equal(securityStage('all-merged', disclosure(true, [null, 'open'])), 'disclosure-open');
+    assert.equal(securityStage('confirm-skip', disclosure(true, ['merged', 'merged'])), 'all-merged');
+    assert.equal(securityStage('all-merged', disclosure(true, ['merged', 'closed'])), 'closed-unmerged');
+    assert.equal(securityStage('all-merged', disclosure(true, ['merged', 'merged'])), 'all-merged');
+  });
+});
+
+describe('readSecurityStatus', () => {
+  function setup() {
+    const core = new FakeCore();
+    const security = fakeSecurity();
+    security.issues.issues.set(137, { number: 137, labels: ['hotfix:2.1.x'], body: null });
+    security.embargo.commits.set('m21', { sha: 'm21', message: 'Fix', parents: ['p'] });
+    security.embargo.pulls.push(
+      pull({ number: 5, base: 'release/2.1.x', head: 'hotfix/137-21x', state: 'merged', mergeCommitSha: 'm21' }),
+      pull({ number: 6, base: 'develop', head: 'hotfix/137-into-develop', state: 'merged', mergeCommitSha: 'm21' }),
+    );
+    return { core, ...security };
+  }
+
+  test('reads the embargo pull requests, then the public pull requests of the disclosure', async () => {
+    const { core, sites, issues } = setup();
+    const waiting = await readSecurityStatus(CONFIG, core, sites, 137);
+    assert.ok('stage' in waiting);
+    assert.equal(waiting.stage, 'disclosure-wait');
+    assert.equal(waiting.embargo, true);
+    assert.equal(waiting.codeRepository, 'opencrvs/opencrvs-embargo');
+    assert.equal(waiting.original.pullRequest?.number, 5);
+    assert.deepEqual(
+      waiting.disclosure?.targets.map(target => target.head),
+      ['security/137-21x', 'security/137-develop'],
+    );
+
+    issues.comments.set(137, [`${DISCLOSED_MARKER}\nstarted`]);
+    core.pulls.push(pull({ number: 40, base: 'release/2.1.x', head: 'security/137-21x', state: 'merged' }), pull({ number: 41, base: 'develop', head: 'security/137-develop', state: 'open' }));
+    const open = await readSecurityStatus(CONFIG, core, sites, 137);
+    assert.ok('stage' in open);
+    assert.equal(open.stage, 'disclosure-open');
+    core.pulls[1] = { ...core.pulls[1]!, state: 'merged' };
+    const done = await readSecurityStatus(CONFIG, core, sites, 137);
+    assert.ok('stage' in done);
+    assert.equal(done.stage, 'all-merged');
+  });
+
+  test('adds a target for each kept patch of a patch repository, and none for another repository', async () => {
+    const { core, sites, issues } = setup();
+    const patch = 'From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\n';
+    issues.comments.set(137, [patchComment('opencrvs/opencrvs-countryconfig', 'release/2.1.x', patch), patchComment('opencrvs/unknown', 'main', patch)]);
+    const status = await readSecurityStatus(CONFIG, core, sites, 137);
+    assert.ok('stage' in status);
+    assert.deepEqual(
+      status.disclosure?.targets.map(target => `${target.repository} ${target.head} ${target.patch}`),
+      ['opencrvs/opencrvs-core security/137-21x false', 'opencrvs/opencrvs-core security/137-develop false', 'opencrvs/opencrvs-countryconfig security/137-21x true'],
+    );
+  });
+
+  test('rejects an issue of the security repository like any hotfix issue', async () => {
+    const { core, sites } = setup();
+    assert.deepEqual(await readSecurityStatus(CONFIG, core, sites, 999), {
+      ok: false,
+      issue: 999,
+      code: 'no-version',
+      reason: 'There is no issue #999 in opencrvs/security.',
+    });
+    const rejected = checkSecurityIssue(CONFIG, SECURITY, { number: 1, labels: ['hotfix:1.9.x'] });
+    assert.equal(rejected.ok, false);
+  });
+});
+
+describe('embargoLineSync', () => {
+  test('is up to date when the embargo branch has the head of the line in the repository of the release lines', async () => {
+    const core = new FakeCore();
+    const { sites } = fakeSecurity();
+    assert.deepEqual(await embargoLineSync(CONFIG, core, sites, 'release/2.0.x'), { status: 'up-to-date', base: 'release/2.0.x', embargoHead: 'sha-20x' });
+  });
+
+  test('gives the command that merges the line into the embargo branch and pushes without force', async () => {
+    const core = new FakeCore();
+    const { sites, embargo } = fakeSecurity();
+    embargo.branches.set('develop', 'old-develop');
+    const sync = await embargoLineSync(CONFIG, core, sites, 'develop');
+    assert.equal(sync.status, 'sync-needed');
+    assert.ok(sync.status === 'sync-needed');
+    assert.equal(sync.command, syncCommand(CONFIG.repository, 'develop'));
+    assert.equal(
+      sync.command,
+      [
+        'git fetch origin +refs/heads/develop:refs/remotes/origin/develop',
+        'git fetch https://github.com/opencrvs/opencrvs-core.git +refs/heads/develop:refs/remotes/core/develop',
+        'git checkout --detach refs/remotes/origin/develop',
+        'git merge --no-edit -m "Bring develop up to date with opencrvs/opencrvs-core" refs/remotes/core/develop',
+        'git push origin HEAD:refs/heads/develop',
+      ].join(' && '),
+    );
+  });
+
+  test('fails when a branch cannot be read', async () => {
+    const core = new FakeCore();
+    const { sites, embargo } = fakeSecurity();
+    embargo.branches.delete('release/2.1.x');
+    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x');
+    assert.equal(sync.status, 'failed');
+  });
+});

@@ -1,0 +1,258 @@
+/**
+ * The security mode of the hotfix board.
+ *
+ * A hotfix issue in the security repository (opencrvs/security) is a
+ * vulnerability that is not public yet. The factory does the whole hotfix in
+ * the private embargo repository (opencrvs/opencrvs-embargo): the original
+ * pull request into `release/<line>` and the forward-merge pull requests, as
+ * for a public hotfix. Before it makes a branch, it brings the embargo line up
+ * to date with the line in opencrvs-core.
+ *
+ * A change to a public repository that has no private copy, such as
+ * opencrvs-countryconfig, stays on the security issue as a patch.
+ *
+ * When every embargo pull request is merged, the card waits for the
+ * disclosure. A person moves it to Disclose when people are ready to release.
+ * Then the factory opens the same changes as pull requests in the public
+ * repositories, from `security/<issue>-<base without dots>`. The card goes to
+ * Done when people merged every public pull request. The factory never merges
+ * a pull request and never publishes the security advisory.
+ */
+
+import { repositoryName, sameRepository, type HotfixConfig, type RepositoryRef, type SecurityConfig } from './config.ts';
+import type { HotfixGithub } from './github.ts';
+import { checkIssue, type IssueCheck, type RejectedIssue } from './issue.ts';
+import { currentPullRequest, statusOf, type DisclosureStatus, type DisclosureTarget, type HotfixStage, type HotfixStatus, type StatusGithub } from './status.ts';
+
+/** The GitHub clients of the security mode. */
+export interface SecuritySites {
+  /** The security mode, with only the patch repositories that the factory can read. */
+  config: SecurityConfig;
+  /** The repository of the security issues. */
+  issues: HotfixGithub;
+  /** The embargo repository. */
+  embargo: HotfixGithub;
+  /** The client of a patch repository (`owner/repo`), or null when it is not a patch repository. */
+  patch(repository: string): HotfixGithub | null;
+}
+
+/** The issue of a hotfix card, and whether it is in the security repository. */
+export interface HotfixIssueRef {
+  number: number;
+  security: boolean;
+}
+
+const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?$/;
+
+/**
+ * The issue of a card from its URL: an issue of the repository of the release
+ * lines, or, in the security mode, an issue of the security repository. Null
+ * for every other URL.
+ */
+export function issueRefOf(url: string | null | undefined, config: HotfixConfig, security: SecurityConfig | null | undefined): HotfixIssueRef | null {
+  const match = ISSUE_URL.exec(url ?? '');
+  if (!match) return null;
+  if (sameRepository(config.repository, match[1]!)) return { number: Number(match[2]), security: false };
+  if (security && sameRepository(security.issues, match[1]!)) return { number: Number(match[2]), security: true };
+  return null;
+}
+
+/** Reads the issue and its comments in one repository, and the pull requests in another. */
+export function splitGithub(issues: StatusGithub, code: StatusGithub): StatusGithub {
+  return {
+    getIssue: number => issues.getIssue(number),
+    factoryComments: issue => issues.factoryComments(issue),
+    pullRequestsFrom: head => code.pullRequestsFrom(head),
+    pullRequestCommits: number => code.pullRequestCommits(number),
+    getCommit: sha => code.getCommit(sha),
+  };
+}
+
+/** Checks an issue of the security repository: the same check, but every pull request goes into the embargo repository. */
+export function checkSecurityIssue(config: HotfixConfig, security: SecurityConfig, issue: { number: number; labels: readonly string[]; body?: string | null }): IssueCheck {
+  const check = checkIssue(config, issue);
+  if (!check.ok) return check;
+  return { ...check, security: true, embargo: true, codeRepository: repositoryName(security.embargo) };
+}
+
+/** The branch of a public pull request of the disclosure: `security/137-20x`, `security/137-develop`. */
+export function disclosureBranch(issue: number, base: string): string {
+  const line = /^release\/(\d+\.\d+\.x)$/.exec(base)?.[1];
+  const name = (line ?? base).replace(/[^A-Za-z0-9.-]+/g, '-').replaceAll('.', '');
+  return `security/${issue}-${name}`;
+}
+
+/** The marker of the comment that records that a person started the disclosure. */
+export const DISCLOSED_MARKER = '<!-- opencrvs-factory:hotfix-disclosed -->';
+
+/** The comment that records that a person started the disclosure. */
+export function disclosedComment(targets: readonly Pick<DisclosureTarget, 'repository' | 'base'>[]): string {
+  return [
+    DISCLOSED_MARKER,
+    'A person moved the card to Disclose. The factory now opens the pull requests of the fix in the public repositories:',
+    '',
+    ...targets.map(target => `- ${target.repository}, into \`${target.base}\``),
+    '',
+    'People review and merge them. Then release the lines and publish the security advisory.',
+  ].join('\n');
+}
+
+/** A change to a public repository with no private copy, kept on the security issue until the disclosure. */
+export interface SavedPatch {
+  /** `owner/repo`. */
+  repository: string;
+  base: string;
+  /** The output of `git format-patch --stdout`. */
+  patch: string;
+}
+
+/** The marker of a patch comment. */
+export function patchMarker(repository: string, base: string): string {
+  return `<!-- opencrvs-factory:hotfix-patch repository=${repository} base=${base} -->`;
+}
+
+/** The comment that keeps a patch on the security issue. The fence is longer than every run of backticks in the patch. */
+export function patchComment(repository: string, base: string, patch: string): string {
+  const longest = Math.max(2, ...[...patch.matchAll(/`+/g)].map(match => match[0].length));
+  const fence = '`'.repeat(longest + 1);
+  return [
+    patchMarker(repository, base),
+    `The factory keeps this change to ${repository} (\`${base}\`) here until the disclosure. Then it opens the pull request. Do not push it to the public repository before.`,
+    '',
+    `${fence}diff`,
+    patch.replace(/\s+$/, ''),
+    fence,
+  ].join('\n');
+}
+
+const PATCH = /<!-- opencrvs-factory:hotfix-patch repository=([\w.-]+\/[\w.-]+) base=(\S+?) -->/;
+
+/** The patches on the security issue. A later comment for the same repository and base wins. */
+export function savedPatches(comments: readonly string[]): SavedPatch[] {
+  const patches = new Map<string, SavedPatch>();
+  for (const body of comments) {
+    const marker = PATCH.exec(body);
+    if (!marker) continue;
+    const lines = body.slice(marker.index + marker[0].length).split('\n');
+    const open = lines.findIndex(line => /^`{3,}diff$/.test(line));
+    if (open < 0) continue;
+    const fence = lines[open]!.slice(0, -'diff'.length);
+    const close = lines.findIndex((line, index) => index > open && line === fence);
+    if (close < 0) continue;
+    const patch = `${lines.slice(open + 1, close).join('\n')}\n`;
+    patches.set(`${marker[1]!.toLowerCase()} ${marker[2]}`, { repository: marker[1]!, base: marker[2]!, patch });
+  }
+  return [...patches.values()];
+}
+
+/**
+ * The public pull requests of a disclosure: one into the repository of the
+ * release lines for each target that is not skipped, and one for each patch.
+ */
+export function disclosurePlan(config: HotfixConfig, status: Pick<HotfixStatus, 'issue' | 'original' | 'forward'>, patches: readonly SavedPatch[]): Array<Omit<DisclosureTarget, 'pullRequest'>> {
+  const core = repositoryName(config.repository);
+  return [
+    ...[status.original, ...status.forward]
+      .filter(target => !target.skipped)
+      .map(target => ({ repository: core, target: target.target, base: target.base, head: disclosureBranch(status.issue, target.base), patch: false })),
+    ...patches.map(patch => ({ repository: patch.repository, target: patch.base, base: patch.base, head: disclosureBranch(status.issue, patch.base), patch: true })),
+  ];
+}
+
+/**
+ * What a security card waits for. Until the disclosure starts, it is the
+ * stage of the embargo pull requests, and `disclosure-wait` when they are all
+ * merged. A person who moves the card to Disclose also confirms a skipped
+ * target. Then the public pull requests decide.
+ */
+export function securityStage(embargoStage: HotfixStage, disclosure: DisclosureStatus): HotfixStage {
+  if (!disclosure.started) return embargoStage === 'all-merged' ? 'disclosure-wait' : embargoStage;
+  if (embargoStage !== 'all-merged' && embargoStage !== 'confirm-skip') return embargoStage;
+  if (disclosure.targets.some(target => target.pullRequest?.state === 'closed')) return 'closed-unmerged';
+  if (disclosure.targets.some(target => target.pullRequest?.state !== 'merged')) return 'disclosure-open';
+  return 'all-merged';
+}
+
+/**
+ * Reads the hotfix of an issue of the security repository: the pull requests
+ * in the embargo repository, and the public pull requests of the disclosure.
+ * Returns the rejection when the issue is not a correct hotfix issue.
+ */
+export async function readSecurityStatus(config: HotfixConfig, core: Pick<HotfixGithub, 'pullRequestsFrom'>, sites: SecuritySites, number: number): Promise<HotfixStatus | RejectedIssue> {
+  const issue = await sites.issues.getIssue(number);
+  if (!issue) return { ok: false, issue: number, code: 'no-version', reason: `There is no issue #${number} in ${repositoryName(sites.config.issues)}.` };
+  const check = checkSecurityIssue(config, sites.config, issue);
+  if (!check.ok) return check;
+  const status = await statusOf(splitGithub(sites.issues, sites.embargo), check);
+  const comments = await sites.issues.factoryComments(number);
+  const patches = savedPatches(comments).filter(patch => sites.patch(patch.repository));
+  const targets = await Promise.all(
+    disclosurePlan(config, status, patches).map(async target => {
+      const github = target.patch ? sites.patch(target.repository) : core;
+      const pulls = github ? await github.pullRequestsFrom(target.head) : [];
+      return { ...target, pullRequest: currentPullRequest(pulls, target.base) };
+    }),
+  );
+  const disclosure: DisclosureStatus = { started: comments.some(body => body.includes(DISCLOSED_MARKER)), targets };
+  return { ...status, disclosure, stage: securityStage(status.stage, disclosure) };
+}
+
+/** Whether the embargo branch of a line has the head of the same branch in the repository of the release lines. */
+export type LineSync =
+  | { status: 'up-to-date'; base: string; embargoHead: string }
+  | { status: 'sync-needed'; base: string; coreHead: string; embargoHead: string; command: string; message: string }
+  | { status: 'failed'; base: string; message: string };
+
+/**
+ * The command that brings the embargo branch `base` up to date. Run it in the
+ * checkout of the embargo repository. It merges `base` of the repository of
+ * the release lines into it, as a fast-forward when it can, and pushes
+ * without force, so GitHub refuses it when the branch moved in the meantime.
+ */
+export function syncCommand(core: RepositoryRef, base: string): string {
+  return [
+    `git fetch origin +refs/heads/${base}:refs/remotes/origin/${base}`,
+    `git fetch https://github.com/${repositoryName(core)}.git +refs/heads/${base}:refs/remotes/core/${base}`,
+    `git checkout --detach refs/remotes/origin/${base}`,
+    `git merge --no-edit -m "Bring ${base} up to date with ${repositoryName(core)}" refs/remotes/core/${base}`,
+    `git push origin HEAD:refs/heads/${base}`,
+  ].join(' && ');
+}
+
+/** Checks that the embargo branch `base` has the head of `base` in the repository of the release lines. */
+export async function embargoLineSync(
+  config: HotfixConfig,
+  core: Pick<HotfixGithub, 'branchHead'>,
+  sites: Pick<SecuritySites, 'config' | 'embargo'>,
+  base: string,
+): Promise<LineSync> {
+  const embargoName = repositoryName(sites.config.embargo);
+  const coreName = repositoryName(config.repository);
+  let coreHead: string;
+  let embargoHead: string;
+  try {
+    coreHead = await core.branchHead(base);
+  } catch (error) {
+    return { status: 'failed', base, message: `Could not read ${base} in ${coreName}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  try {
+    embargoHead = await sites.embargo.branchHead(base);
+  } catch (error) {
+    return { status: 'failed', base, message: `Could not read ${base} in ${embargoName}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const relation = await sites.embargo.compare(coreHead, embargoHead);
+  if (relation === 'identical' || relation === 'ahead') return { status: 'up-to-date', base, embargoHead };
+  return {
+    status: 'sync-needed',
+    base,
+    coreHead,
+    embargoHead,
+    command: syncCommand(config.repository, base),
+    message: [
+      `${base} in ${embargoName} does not have the head of ${base} in ${coreName} (${coreHead.slice(0, 8)}). Bring it up to date first.`,
+      `In the checkout of ${embargoName}, run the command. It merges ${base} of ${coreName} into ${base} of ${embargoName}, as a fast-forward when it can, and pushes without force.`,
+      'If the merge has a conflict or the push fails, run `git merge --abort` when a merge is in progress, and report the outcome to a person. Never force-push.',
+      'Then call hotfix_prepare_branch again.',
+    ].join(' '),
+  };
+}

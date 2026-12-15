@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { checkHotfixConfig, lineBranch, lineProblems, parseHotfixConfig, parseLine, versionLabel } from './config.ts';
-import { CONFIG } from './test-support.ts';
+import { checkHotfixConfig, checkSecurityConfig, lineBranch, lineProblems, parseHotfixConfig, parseLine, versionLabel, type RepositoryRef } from './config.ts';
+import { CONFIG, SECURITY } from './test-support.ts';
+
+const DEFAULT_SECURITY = {
+  issues: { owner: 'opencrvs', repo: 'security' },
+  embargo: { owner: 'opencrvs', repo: 'opencrvs-embargo' },
+  patchRepositories: [
+    { owner: 'opencrvs', repo: 'opencrvs-countryconfig' },
+    { owner: 'opencrvs', repo: 'opencrvs-farajaland' },
+  ],
+};
 
 describe('parseHotfixConfig', () => {
   test('is null without FACTORY_HOTFIX_LINES, so the factory has no hotfix board', () => {
@@ -10,8 +19,22 @@ describe('parseHotfixConfig', () => {
     assert.equal(parseHotfixConfig({ FACTORY_HOTFIX_LINES: ' , ' }), null);
   });
 
-  test('reads the lines in their order and uses the defaults of opencrvs-core', () => {
-    assert.deepEqual(parseHotfixConfig({ FACTORY_HOTFIX_LINES: '2.0.x, 2.1.x' }), CONFIG);
+  test('reads the lines in their order and uses the defaults of opencrvs-core, with the security mode on', () => {
+    assert.deepEqual(parseHotfixConfig({ FACTORY_HOTFIX_LINES: '2.0.x, 2.1.x' }), { ...CONFIG, security: DEFAULT_SECURITY });
+  });
+
+  test('turns the security mode off, and reads its repositories', () => {
+    assert.equal(parseHotfixConfig({ FACTORY_HOTFIX_LINES: '2.0.x', FACTORY_HOTFIX_SECURITY: 'off' })?.security, null);
+    assert.deepEqual(
+      parseHotfixConfig({
+        FACTORY_HOTFIX_LINES: '2.0.x',
+        FACTORY_HOTFIX_SECURITY_REPOSITORY: 'acme/security',
+        FACTORY_HOTFIX_EMBARGO_REPOSITORY: 'acme/core-private',
+        FACTORY_HOTFIX_PATCH_REPOSITORIES: '',
+      })?.security,
+      { issues: { owner: 'acme', repo: 'security' }, embargo: { owner: 'acme', repo: 'core-private' }, patchRepositories: [] },
+    );
+    assert.throws(() => parseHotfixConfig({ FACTORY_HOTFIX_LINES: '2.0.x', FACTORY_HOTFIX_PATCH_REPOSITORIES: 'countryconfig' }), /FACTORY_HOTFIX_PATCH_REPOSITORIES/);
   });
 
   test('reads the other variables', () => {
@@ -28,6 +51,7 @@ describe('parseHotfixConfig', () => {
       finalTarget: 'main',
       documentationRepository: { owner: 'acme', repo: 'docs' },
       securityLabel: 'Security',
+      security: DEFAULT_SECURITY,
     });
   });
 
@@ -79,5 +103,24 @@ describe('checkHotfixConfig', () => {
     let reads = 0;
     await checkHotfixConfig({ ...CONFIG, supportedLines: ['2.1.x', '2.0.x'] }, async () => ++reads > 0);
     assert.equal(reads, 0);
+  });
+});
+
+describe('checkSecurityConfig', () => {
+  const name = (repository: RepositoryRef) => `${repository.owner}/${repository.repo}`;
+
+  test('is correct when the factory can read the security repository and the embargo repository has every line branch', async () => {
+    const result = await checkSecurityConfig(CONFIG, SECURITY, { branchExists: async () => true, canRead: async () => true });
+    assert.deepEqual(result, { problems: [], warnings: [], patchRepositories: SECURITY.patchRepositories });
+  });
+
+  test('finds a missing embargo branch and an unreadable security repository, and drops an unreadable patch repository with a warning', async () => {
+    const result = await checkSecurityConfig(CONFIG, SECURITY, {
+      branchExists: async (repository, branch) => !(name(repository) === 'opencrvs/opencrvs-embargo' && branch === 'release/2.1.x'),
+      canRead: async repository => name(repository) === 'opencrvs/opencrvs-embargo',
+    });
+    assert.deepEqual(result.problems, ['The factory cannot read opencrvs/security. Give the GitHub App access to it.', 'The branch release/2.1.x does not exist in opencrvs/opencrvs-embargo.']);
+    assert.deepEqual(result.warnings, ['The factory cannot read opencrvs/opencrvs-countryconfig, so it keeps no patches for it.']);
+    assert.deepEqual(result.patchRepositories, []);
   });
 });

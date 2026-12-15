@@ -1,6 +1,7 @@
-import type { HotfixConfig } from './config.ts';
-import type { HotfixGithub, LinkedBranchResult } from './github.ts';
+import type { HotfixConfig, SecurityConfig } from './config.ts';
+import type { CompareStatus, HotfixGithub, LinkedBranchResult, LinkedIssue } from './github.ts';
 import type { DocsGithub } from './release.ts';
+import type { SecuritySites } from './security.ts';
 import type { HotfixPullRequest } from './status.ts';
 
 /** The example configuration of the spec. */
@@ -11,6 +12,24 @@ export const CONFIG: HotfixConfig = {
   documentationRepository: { owner: 'opencrvs', repo: 'documentation' },
   securityLabel: 'security',
 };
+
+/** The security mode of the tests. */
+export const SECURITY: SecurityConfig = {
+  issues: { owner: 'opencrvs', repo: 'security' },
+  embargo: { owner: 'opencrvs', repo: 'opencrvs-embargo' },
+  patchRepositories: [{ owner: 'opencrvs', repo: 'opencrvs-countryconfig' }],
+};
+
+export const SECURITY_CONFIG: HotfixConfig = { ...CONFIG, security: SECURITY };
+
+/** The fakes of the security mode: the security repository, the embargo repository and one patch repository. */
+export function fakeSecurity(): { sites: SecuritySites; issues: FakeCore; embargo: FakeCore; countryconfig: FakeCore } {
+  const issues = new FakeCore('opencrvs/security');
+  const embargo = new FakeCore('opencrvs/opencrvs-embargo');
+  const countryconfig = new FakeCore('opencrvs/opencrvs-countryconfig');
+  const patches = new Map([['opencrvs/opencrvs-countryconfig', countryconfig]]);
+  return { issues, embargo, countryconfig, sites: { config: SECURITY, issues, embargo, patch: name => patches.get(name.toLowerCase()) ?? null } };
+}
 
 export const CHANGELOG_209 = [
   '# Changelog',
@@ -39,8 +58,15 @@ export function pull(overrides: Partial<HotfixPullRequest> & Pick<HotfixPullRequ
   };
 }
 
-/** A fake of the repository of the release lines. It records each call that changes something. */
+/**
+ * A fake of one repository: by default the repository of the release lines.
+ * It records each call that changes something.
+ */
 export class FakeCore implements HotfixGithub {
+  readonly name: string;
+  constructor(name = 'opencrvs/opencrvs-core') {
+    this.name = name;
+  }
   branches = new Map<string, string>([
     ['release/2.0.x', 'sha-20x'],
     ['release/2.1.x', 'sha-21x'],
@@ -63,16 +89,36 @@ export class FakeCore implements HotfixGithub {
   async branchExists(branch: string) {
     return this.branches.has(branch);
   }
-  /** The branches that GitHub links to each issue. */
-  linked = new Map<number, string[]>();
-  async linkedBranch(issue: number, branch: string, from: string): Promise<LinkedBranchResult> {
-    if (this.branches.has(branch)) return { status: 'exists', linked: (this.linked.get(issue) ?? []).includes(branch) };
+  /** The branches that GitHub links to each issue, by `owner/repo#number`. */
+  linked = new Map<string, string[]>();
+  async linkedBranch(issue: LinkedIssue, branch: string, from: string): Promise<LinkedBranchResult> {
+    const issueName = `${issue.repository.owner}/${issue.repository.repo}`;
+    const key = `${issueName}#${issue.number}`;
+    if (this.branches.has(branch)) return { status: 'exists', linked: (this.linked.get(key) ?? []).includes(branch) };
     const sha = this.branches.get(from);
     if (!sha) return { status: 'failed', message: `No branch ${from}` };
-    this.calls.push(`linked branch ${branch} from ${from} for #${issue}`);
+    this.calls.push(`linked branch ${branch} from ${from} for ${issueName === this.name ? '' : issueName}#${issue.number}`);
     this.branches.set(branch, sha);
-    this.linked.set(issue, [...(this.linked.get(issue) ?? []), branch]);
+    this.linked.set(key, [...(this.linked.get(key) ?? []), branch]);
     return { status: 'created', sha };
+  }
+  /** The commits that each commit contains, besides itself. */
+  contains = new Map<string, Set<string>>();
+  /** Commits of the repository that no branch and no recorded commit names. */
+  extraCommits = new Set<string>();
+  #hasCommit(sha: string) {
+    return [...this.branches.values()].includes(sha) || this.commits.has(sha) || this.extraCommits.has(sha);
+  }
+  async compare(base: string, head: string): Promise<CompareStatus> {
+    if (!this.#hasCommit(base) || !this.#hasCommit(head)) return 'missing';
+    if (base === head) return 'identical';
+    if (this.contains.get(head)?.has(base)) return 'ahead';
+    if (this.contains.get(base)?.has(head)) return 'behind';
+    return 'diverged';
+  }
+  readable = true;
+  async canRead() {
+    return this.readable;
   }
   async getIssue(number: number) {
     return this.issues.get(number) ?? null;
@@ -83,7 +129,7 @@ export class FakeCore implements HotfixGithub {
   async comment(issue: number, body: string) {
     this.calls.push(`comment #${issue}`);
     this.comments.set(issue, [...(this.comments.get(issue) ?? []), body]);
-    return { url: `https://github.com/opencrvs/opencrvs-core/issues/${issue}#comment-${this.calls.length}` };
+    return { url: `https://github.com/${this.name}/issues/${issue}#comment-${this.calls.length}` };
   }
   async pullRequestsFrom(head: string) {
     return this.pulls.filter(entry => entry.head === head);
@@ -120,7 +166,7 @@ export class FakeCore implements HotfixGithub {
   async publishRelease(id: number, release: { tag: string; name: string; body: string; latest: boolean }) {
     this.calls.push(`publish ${id}`);
     this.published.push({ id, ...release });
-    return { url: `https://github.com/opencrvs/opencrvs-core/releases/tag/${release.tag}` };
+    return { url: `https://github.com/${this.name}/releases/tag/${release.tag}` };
   }
 }
 

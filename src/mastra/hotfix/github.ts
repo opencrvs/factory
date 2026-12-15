@@ -19,20 +19,42 @@ export type LinkedBranchResult =
   | { status: 'exists'; linked: boolean }
   | { status: 'failed'; message: string };
 
-/** Everything that the hotfix board does on GitHub in the repository of the release lines. */
+/** An issue that a linked branch links to. It can be in another repository of the same owner. */
+export interface LinkedIssue {
+  repository: RepositoryRef;
+  number: number;
+}
+
+/**
+ * How the commit `head` relates to the commit `base` in a repository:
+ * `identical` or `ahead` means that `head` contains `base`. `missing` means
+ * that the repository does not have one of the commits.
+ */
+export type CompareStatus = 'identical' | 'ahead' | 'behind' | 'diverged' | 'missing';
+
+/**
+ * Everything that the hotfix board does on GitHub in one repository: the
+ * repository of the release lines, and in the security mode also the
+ * security repository, the embargo repository and the patch repositories.
+ */
 export interface HotfixGithub extends StatusGithub, ReleaseGithub {
   branchExists(branch: string): Promise<boolean>;
   comment(issue: number, body: string): Promise<{ url: string }>;
   /** Makes `branch` from the head of `from` as a linked branch of the issue, when the branch does not exist yet. */
-  linkedBranch(issue: number, branch: string, from: string): Promise<LinkedBranchResult>;
+  linkedBranch(issue: LinkedIssue, branch: string, from: string): Promise<LinkedBranchResult>;
+  compare(base: string, head: string): Promise<CompareStatus>;
+  /** True when the GitHub App can read the repository. */
+  canRead(): Promise<boolean>;
 }
 
 const LINKED_BRANCH_QUERY = `
-  query ($owner: String!, $repo: String!, $issue: Int!, $from: String!) {
+  query ($owner: String!, $repo: String!, $issueOwner: String!, $issueRepo: String!, $issue: Int!, $from: String!) {
     repository(owner: $owner, name: $repo) {
       id
-      issue(number: $issue) { id linkedBranches(first: 50) { nodes { ref { name } } } }
       ref(qualifiedName: $from) { target { oid } }
+    }
+    issueRepository: repository(owner: $issueOwner, name: $issueRepo) {
+      issue(number: $issue) { id linkedBranches(first: 50) { nodes { ref { name repository { nameWithOwner } } } } }
     }
   }`;
 
@@ -44,10 +66,9 @@ const CREATE_LINKED_BRANCH = `
   }`;
 
 interface LinkedBranchData {
-  repository: {
-    id: string;
-    issue: { id: string; linkedBranches: { nodes: Array<{ ref: { name: string } | null }> } } | null;
-    ref: { target: { oid: string } } | null;
+  repository: { id: string; ref: { target: { oid: string } } | null } | null;
+  issueRepository: {
+    issue: { id: string; linkedBranches: { nodes: Array<{ ref: { name: string; repository: { nameWithOwner: string } } | null }> } } | null;
   } | null;
 }
 
@@ -114,16 +135,29 @@ export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: s
     },
     async linkedBranch(issue, branch, from) {
       const octokit = await client();
-      const read = () => octokit.graphql<LinkedBranchData>(LINKED_BRANCH_QUERY, { owner: repo.owner, repo: repo.repo, issue, from: `refs/heads/${from}` });
-      const isLinked = (data: LinkedBranchData) => (data.repository?.issue?.linkedBranches.nodes ?? []).some(node => node.ref?.name === branch);
+      const issueName = `${issue.repository.owner}/${issue.repository.repo}`;
+      const read = () =>
+        octokit.graphql<LinkedBranchData>(LINKED_BRANCH_QUERY, {
+          owner: repo.owner,
+          repo: repo.repo,
+          issueOwner: issue.repository.owner,
+          issueRepo: issue.repository.repo,
+          issue: issue.number,
+          from: `refs/heads/${from}`,
+        });
+      const isLinked = (data: LinkedBranchData) =>
+        (data.issueRepository?.issue?.linkedBranches.nodes ?? []).some(
+          node => node.ref?.name === branch && node.ref.repository.nameWithOwner.toLowerCase() === `${repo.owner}/${repo.repo}`.toLowerCase(),
+        );
       const data = await read();
       const found = data.repository;
-      if (!found?.issue) return { status: 'failed', message: `There is no issue #${issue} in ${repo.owner}/${repo.repo}.` };
+      const foundIssue = data.issueRepository?.issue;
+      if (!found || !foundIssue) return { status: 'failed', message: `There is no issue #${issue.number} in ${issueName}.` };
       if (await branchExists(branch)) return { status: 'exists', linked: isLinked(data) };
       if (!found.ref) return { status: 'failed', message: `The branch ${from} does not exist in ${repo.owner}/${repo.repo}.` };
       const created = await octokit.graphql<{ createLinkedBranch: { linkedBranch: { ref: { target: { oid: string } } | null } | null } }>(CREATE_LINKED_BRANCH, {
         repositoryId: found.id,
-        issueId: found.issue.id,
+        issueId: foundIssue.id,
         oid: found.ref.target.oid,
         name: branch,
       });
@@ -132,6 +166,25 @@ export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: s
       // GitHub answers null when it did not link the branch. It can still have made the branch.
       if (await branchExists(branch)) return { status: 'exists', linked: isLinked(await read()) };
       return { status: 'failed', message: `GitHub did not make the linked branch ${branch}.` };
+    },
+    async compare(base, head) {
+      try {
+        const { data } = await (await client()).rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${base}...${head}`, per_page: 1 });
+        return data.status;
+      } catch (error) {
+        // GitHub answers 404 when the repository does not have one of the commits.
+        if (notFound(error) || (error as { status?: number }).status === 422) return 'missing';
+        throw error;
+      }
+    },
+    async canRead() {
+      try {
+        await (await client()).rest.repos.get(repo);
+        return true;
+      } catch (error) {
+        if (notFound(error)) return false;
+        throw error;
+      }
     },
     async pullRequestsFrom(head) {
       const octokit = await client();

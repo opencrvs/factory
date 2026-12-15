@@ -1,4 +1,4 @@
-import { lineBranch, VERSION_LABEL_PREFIX, versionLabel, type HotfixConfig } from './config.ts';
+import { lineBranch, repositoryName, VERSION_LABEL_PREFIX, versionLabel, type HotfixConfig } from './config.ts';
 
 /** A branch that gets the fix, and the branch of its pull request. */
 export interface HotfixTarget {
@@ -16,8 +16,16 @@ export interface AcceptedIssue {
   issue: number;
   /** The oldest line that needs the fix, from the version label. */
   line: string;
-  /** The issue is a security issue. Its pull requests do not describe the vulnerability. */
+  /** The issue is a security issue. Its public pull requests do not describe the vulnerability. */
   security: boolean;
+  /**
+   * The issue is in the security repository (the security mode). Its original
+   * and forward-merge pull requests go into the embargo repository, and the
+   * public pull requests open only at the disclosure.
+   */
+  embargo: boolean;
+  /** The repository of the original and forward-merge pull requests, as `owner/repo`. */
+  codeRepository: string;
   /** The original pull request: from `hotfix/<issue>-<line without dots>` into `release/<line>`. */
   original: HotfixTarget;
   /** The forward-merge pull requests, newer lines first in version order, then the final target. */
@@ -126,7 +134,15 @@ export function checkIssue(config: HotfixConfig, issue: { number: number; labels
       reason: `The version ${line} is not a supported line. The supported lines are: ${supported}.`,
     };
   }
-  return { ok: true, issue: issue.number, line, security: isSecurityIssue(config, issue), ...targetsOf(config, issue.number, line) };
+  return {
+    ok: true,
+    issue: issue.number,
+    line,
+    security: isSecurityIssue(config, issue),
+    embargo: false,
+    codeRepository: repositoryName(config.repository),
+    ...targetsOf(config, issue.number, line),
+  };
 }
 
 /** The comment of the factory that rejects an issue. */

@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES } from '../boards/hotfix.ts';
-import { hotfixGithubRules, hotfixMove, issueOfCard, type HotfixRulesOptions } from './rules.ts';
+import { hotfixGithubRules, hotfixMove, ownsPullRequest, type EventPullRequest, type HotfixRulesOptions } from './rules.ts';
+import { issueRefOf } from './security.ts';
 import type { HotfixStatus, PullState, TargetStatus } from './status.ts';
-import { pull } from './test-support.ts';
+import { CONFIG, pull, SECURITY } from './test-support.ts';
 
 const PHASES = HOTFIX_PHASES;
+
+/** A pull request event in the repository of the release lines. */
+const ev = (number: number, head = '', repository = 'opencrvs/opencrvs-core'): EventPullRequest => ({ number, repository, head });
 
 function status(original: PullState | null, forward: Array<PullState | null | 'skipped'>, stage: HotfixStatus['stage']): HotfixStatus {
   const targets = [
@@ -17,6 +21,9 @@ function status(original: PullState | null, forward: Array<PullState | null | 's
     issue: 1,
     line: '2.0.x',
     security: false,
+    embargo: false,
+    codeRepository: 'opencrvs/opencrvs-core',
+    disclosure: null,
     original: {
       target: '2.0.x',
       base: 'release/2.0.x',
@@ -38,54 +45,136 @@ function status(original: PullState | null, forward: Array<PullState | null | 's
 
 describe('hotfixMove', () => {
   test('sends the card to Forward merge when the original pull request merges', () => {
-    const move = hotfixMove(status('merged', [null, null], 'forward-missing'), 10, 'pr-review', PHASES);
+    const move = hotfixMove(status('merged', [null, null], 'forward-missing'), ev(10), 'pr-review', PHASES);
     assert.equal(move?.stage, 'forward-merge');
     // GitHub sends the event again while the card waits for merges: the card stays.
-    assert.equal(hotfixMove(status('merged', ['open', 'open'], 'forward-open'), 10, 'merging', PHASES), null);
+    assert.equal(hotfixMove(status('merged', ['open', 'open'], 'forward-open'), ev(10), 'merging', PHASES), null);
   });
 
   test('keeps the card in Waiting for merges until the last pull request merges, the one into develop too', () => {
-    assert.equal(hotfixMove(status('merged', ['merged', 'open'], 'forward-open'), 11, 'merging', PHASES), null);
-    assert.equal(hotfixMove(status('merged', ['open', 'merged'], 'forward-open'), 12, 'merging', PHASES), null);
-    assert.equal(hotfixMove(status('merged', ['merged', 'merged'], 'all-merged'), 12, 'merging', PHASES)?.stage, 'done');
+    assert.equal(hotfixMove(status('merged', ['merged', 'open'], 'forward-open'), ev(11), 'merging', PHASES), null);
+    assert.equal(hotfixMove(status('merged', ['open', 'merged'], 'forward-open'), ev(12), 'merging', PHASES), null);
+    assert.equal(hotfixMove(status('merged', ['merged', 'merged'], 'all-merged'), ev(12), 'merging', PHASES)?.stage, 'done');
   });
 
   test('sends the card to a person when a pull request is closed without a merge, and not to Done later', () => {
-    const closed = hotfixMove(status('merged', ['closed', 'open'], 'closed-unmerged'), 11, 'merging', PHASES);
+    const closed = hotfixMove(status('merged', ['closed', 'open'], 'closed-unmerged'), ev(11), 'merging', PHASES);
     assert.equal(closed?.stage, 'needs-person');
     assert.match(closed!.text, /#11 into release\/2.1.x was closed without a merge/);
     // The other pull request merges later: the card stays with the person.
-    assert.equal(hotfixMove(status('merged', ['closed', 'merged'], 'closed-unmerged'), 12, 'needs-person', PHASES), null);
+    assert.equal(hotfixMove(status('merged', ['closed', 'merged'], 'closed-unmerged'), ev(12), 'needs-person', PHASES), null);
     // The original pull request closed in Review goes to a person too, not back to Intake.
-    assert.equal(hotfixMove(status('closed', [null, null], 'closed-unmerged'), 10, 'pr-review', PHASES)?.stage, 'needs-person');
+    assert.equal(hotfixMove(status('closed', [null, null], 'closed-unmerged'), ev(10), 'pr-review', PHASES)?.stage, 'needs-person');
   });
 
   test('asks a person to confirm a skipped target before Done', () => {
-    const move = hotfixMove(status('merged', ['merged', 'skipped'], 'confirm-skip'), 11, 'merging', PHASES);
+    const move = hotfixMove(status('merged', ['merged', 'skipped'], 'confirm-skip'), ev(11), 'merging', PHASES);
     assert.equal(move?.stage, 'needs-person');
     assert.match(move!.text, /develop \(The fix is not needed there.\)/);
   });
 
   test('does not move a card in Forward merge, Done or Canceled', () => {
     for (const phase of ['forward-merge', 'done', 'canceled', undefined]) {
-      assert.equal(hotfixMove(status('merged', ['merged', 'merged'], 'all-merged'), 12, phase, PHASES), null, phase);
+      assert.equal(hotfixMove(status('merged', ['merged', 'merged'], 'all-merged'), ev(12), phase, PHASES), null, phase);
     }
   });
 });
 
-describe('issueOfCard', () => {
-  test('reads the issue of a card in the repository of the release lines', () => {
-    assert.equal(issueOfCard({ url: 'https://github.com/opencrvs/opencrvs-core/issues/14194' }, 'opencrvs/opencrvs-core'), 14194);
-    assert.equal(issueOfCard({ url: 'https://github.com/opencrvs/other/issues/1' }, 'opencrvs/opencrvs-core'), null);
-    assert.equal(issueOfCard({ url: 'https://github.com/opencrvs/opencrvs-core/pull/1' }, 'opencrvs/opencrvs-core'), null);
-    assert.equal(issueOfCard(undefined, 'opencrvs/opencrvs-core'), null);
+const EMBARGO = 'opencrvs/opencrvs-embargo';
+const CORE = 'opencrvs/opencrvs-core';
+
+/** The status of a security card #1: the pull requests in the embargo repository, and the public pull requests of the disclosure. */
+function securityStatus(
+  forward: Array<PullState | null>,
+  disclosure: { started: boolean; states: Array<PullState | null> },
+  stage: HotfixStatus['stage'],
+): HotfixStatus {
+  const embargo = status('merged', forward, stage);
+  const targets = [
+    { target: '2.0.x', base: 'release/2.0.x', head: 'security/1-20x' },
+    { target: '2.1.x', base: 'release/2.1.x', head: 'security/1-21x' },
+    { target: 'develop', base: 'develop', head: 'security/1-develop' },
+  ];
+  return {
+    ...embargo,
+    security: true,
+    embargo: true,
+    codeRepository: EMBARGO,
+    disclosure: {
+      started: disclosure.started,
+      targets: targets.map((target, index) => ({
+        ...target,
+        repository: CORE,
+        patch: false,
+        pullRequest: disclosure.states[index] ? pull({ number: 30 + index, base: target.base, head: target.head, state: disclosure.states[index]! }) : null,
+      })),
+    },
+  };
+}
+
+describe('hotfixMove for a security card', () => {
+  test('sends the card to Forward merge when the original pull request merges in the embargo repository', () => {
+    const waiting = securityStatus([null, null], { started: false, states: [null, null, null] }, 'forward-missing');
+    assert.equal(hotfixMove(waiting, ev(10, 'hotfix/1-20x', EMBARGO), 'pr-review', PHASES)?.stage, 'forward-merge');
+    // A pull request with the same number in another repository is not the original pull request.
+    assert.equal(hotfixMove(waiting, ev(10, 'security/1-20x', CORE), 'pr-review', PHASES), null);
+  });
+
+  test('sends the card to Waiting for disclosure, not to Done, when the last pull request in the embargo repository merges', () => {
+    const merged = securityStatus(['merged', 'merged'], { started: false, states: [null, null, null] }, 'disclosure-wait');
+    const move = hotfixMove(merged, ev(12, 'hotfix/1-into-develop', EMBARGO), 'merging', PHASES);
+    assert.equal(move?.stage, 'disclosure');
+    assert.match(move!.text, /a person moves the card to Disclose/);
+    assert.equal(hotfixMove(merged, ev(12, 'hotfix/1-into-develop', EMBARGO), 'disclosure', PHASES), null);
+  });
+
+  test('keeps the card in Waiting for merges until every public pull request merges, then sends it to Done', () => {
+    const open = securityStatus(['merged', 'merged'], { started: true, states: ['merged', 'open', 'open'] }, 'disclosure-open');
+    assert.equal(hotfixMove(open, ev(30, 'security/1-20x', CORE), 'merging', PHASES), null);
+    const done = hotfixMove(securityStatus(['merged', 'merged'], { started: true, states: ['merged', 'merged', 'merged'] }, 'all-merged'), ev(32, 'security/1-develop', CORE), 'merging', PHASES);
+    assert.equal(done?.stage, 'done');
+    assert.match(done!.text, /publish the security advisory/);
+  });
+
+  test('sends the card to a person when a public pull request is closed without a merge', () => {
+    const closed = securityStatus(['merged', 'merged'], { started: true, states: ['merged', 'closed', 'open'] }, 'closed-unmerged');
+    const move = hotfixMove(closed, ev(31, 'security/1-21x', CORE), 'merging', PHASES);
+    assert.equal(move?.stage, 'needs-person');
+    assert.match(move!.text, /opencrvs\/opencrvs-core#31 into release\/2.1.x/);
+  });
+
+  test('does not move a card in Disclose: the agent reports its outcome', () => {
+    const done = securityStatus(['merged', 'merged'], { started: true, states: ['merged', 'merged', 'merged'] }, 'all-merged');
+    assert.equal(hotfixMove(done, ev(32, 'security/1-develop', CORE), 'disclose', PHASES), null);
+  });
+});
+
+describe('ownsPullRequest', () => {
+  test('takes only the branches of the targets, each in its own repository', () => {
+    const security = securityStatus(['merged', 'merged'], { started: true, states: [null, null, null] }, 'disclosure-open');
+    assert.ok(ownsPullRequest(security, ev(10, 'hotfix/1-20x', EMBARGO)));
+    assert.ok(!ownsPullRequest(security, ev(10, 'hotfix/1-20x', CORE)));
+    assert.ok(ownsPullRequest(security, ev(30, 'security/1-20x', CORE)));
+    assert.ok(!ownsPullRequest(security, ev(30, 'security/1-20x', EMBARGO)));
+    assert.ok(!ownsPullRequest(security, ev(40, 'security/2-20x', CORE)));
+  });
+});
+
+describe('issueRefOf', () => {
+  test('reads the issue of a card in the repository of the release lines, and in the security repository only in the security mode', () => {
+    assert.deepEqual(issueRefOf('https://github.com/opencrvs/opencrvs-core/issues/14194', CONFIG, null), { number: 14194, security: false });
+    assert.equal(issueRefOf('https://github.com/opencrvs/other/issues/1', CONFIG, SECURITY), null);
+    assert.equal(issueRefOf('https://github.com/opencrvs/opencrvs-core/pull/1', CONFIG, SECURITY), null);
+    assert.equal(issueRefOf(undefined, CONFIG, SECURITY), null);
+    assert.equal(issueRefOf('https://github.com/opencrvs/security/issues/137', CONFIG, null), null);
+    assert.deepEqual(issueRefOf('https://github.com/OpenCRVS/Security/issues/137', CONFIG, SECURITY), { number: 137, security: true });
   });
 });
 
 type Rule = NonNullable<ReturnType<typeof hotfixGithubRules>['pullRequestMerged']>;
 type Context = Parameters<Rule>[0];
 
-function context(overrides: { board: string; stages: string[]; headBranch: string; number: number; merged?: boolean }): Context {
+function context(overrides: { board: string; stages: string[]; headBranch: string; number: number; merged?: boolean; repository?: string; url?: string }): Context {
   return {
     tenant: { orgId: 'org', projectId: 'project' },
     actor: { type: 'github', login: 'riku', trusted: true, factoryAuthored: false },
@@ -96,9 +185,9 @@ function context(overrides: { board: string; stages: string[]; headBranch: strin
     event: 'pullRequestMerged',
     deliveryId: 'delivery-1',
     factory: { createdAt: '2026-01-01T00:00:00Z' },
-    repository: { id: 1, fullName: 'opencrvs/opencrvs-core' },
+    repository: { id: 1, fullName: overrides.repository ?? 'opencrvs/opencrvs-core' },
     board: overrides.board,
-    item: { url: 'https://github.com/opencrvs/opencrvs-core/issues/1', stages: overrides.stages } as unknown as Context['item'],
+    item: { url: overrides.url ?? 'https://github.com/opencrvs/opencrvs-core/issues/1', stages: overrides.stages } as unknown as Context['item'],
     pullRequest: {
       number: overrides.number,
       title: 'Fix',
@@ -116,8 +205,8 @@ function context(overrides: { board: string; stages: string[]; headBranch: strin
 describe('hotfixGithubRules', () => {
   const options = (read: HotfixRulesOptions['status']): HotfixRulesOptions => ({
     boardKey: HOTFIX_BOARD_KEY,
-    repository: 'opencrvs/opencrvs-core',
     phases: PHASES,
+    issueOf: item => issueRefOf(item?.url, CONFIG, SECURITY),
     status: read,
   });
 
@@ -145,6 +234,26 @@ describe('hotfixGithubRules', () => {
     assert.equal(await rules.pullRequestMerged!(context({ board: 'hotfix', stages: ['merging'], headBranch: 'hotfix/2-into-21x', number: 50 })), undefined);
     assert.equal(await rules.pullRequestClosed!(context({ board: 'hotfix', stages: ['merging'], headBranch: 'someone/branch', number: 51, merged: false })), undefined);
     assert.equal(reads, 1);
+  });
+
+  test('move a security card to Waiting for disclosure when its last pull request in the embargo repository merges', async () => {
+    let read: unknown;
+    const rules = hotfixGithubRules(
+      options(async issue => {
+        read = issue;
+        return securityStatus(['merged', 'merged'], { started: false, states: [null, null, null] }, 'disclosure-wait');
+      }),
+    );
+    const decision = await rules.pullRequestMerged!(
+      context({ board: 'hotfix', stages: ['merging'], headBranch: 'hotfix/1-into-develop', number: 12, repository: EMBARGO, url: 'https://github.com/opencrvs/security/issues/1' }),
+    );
+    assert.deepEqual(read, { number: 1, security: true });
+    assert.equal((decision as { stage?: string } | undefined)?.stage, 'disclosure');
+    // The same branch in the public repository is not a branch of the security card.
+    assert.equal(
+      await rules.pullRequestMerged!(context({ board: 'hotfix', stages: ['merging'], headBranch: 'hotfix/1-into-develop', number: 12, repository: CORE, url: 'https://github.com/opencrvs/security/issues/1' })),
+      undefined,
+    );
   });
 
   test('keep the card where it is when GitHub cannot be read', async () => {

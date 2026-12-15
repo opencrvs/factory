@@ -16,13 +16,20 @@
  *   a person, who confirms the skip,
  * - a person closes a pull request without a merge: to Needs a person.
  *
- * While the card is in Forward merge, the rules do not move it: the agent
- * reads the same status when it ends its run.
+ * A security card (an issue of the security repository) has its original and
+ * forward-merge pull requests in the embargo repository. When the last of
+ * them merges, the card goes to Waiting for disclosure, not to Done. After a
+ * person moved it to Disclose, it goes to Done when the last public pull
+ * request merges.
+ *
+ * While the card is in Forward merge or Disclose, the rules do not move it:
+ * the agent reads the same status when it ends its run.
  */
 
 import { defaultGithubRules, type GithubRuleOverrides } from '@mastra/factory/integrations/github/default-rules';
 
 import type { RejectedIssue } from './issue.ts';
+import type { HotfixIssueRef } from './security.ts';
 import type { HotfixStatus } from './status.ts';
 
 type Rule = NonNullable<GithubRuleOverrides['pullRequestMerged']>;
@@ -32,55 +39,75 @@ type RuleDecision = Awaited<ReturnType<Rule>>;
 export interface HotfixRulesOptions {
   /** The key of the hotfix board. */
   boardKey: string;
-  /** The repository of the release lines, as `owner/repo`. */
-  repository: string;
   /** The phase keys that the rules move cards to and from. */
-  phases: { forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string };
+  phases: { forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string; disclosureWait: string; disclose: string };
+  /** The issue of a card: in the repository of the release lines, or in the security repository. Null for every other card. */
+  issueOf: (item: { url: string | null } | undefined) => HotfixIssueRef | null;
   /** Reads the hotfix of an issue on GitHub. */
-  status: (issue: number) => Promise<HotfixStatus | RejectedIssue>;
+  status: (issue: HotfixIssueRef) => Promise<HotfixStatus | RejectedIssue>;
   /** False while the configuration is not checked or is incorrect. Then every card keeps the other rules. Default: true. */
   enabled?: () => boolean;
 }
 
-const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?$/;
+/** The pull request of a GitHub event. */
+export interface EventPullRequest {
+  number: number;
+  /** `owner/repo`. */
+  repository: string;
+  /** The head branch. */
+  head: string;
+}
 
-/** The number of the issue of a card, when the card is an issue of `repository`. */
-export function issueOfCard(item: { url: string | null } | undefined, repository: string): number | null {
-  const match = ISSUE_URL.exec(item?.url ?? '');
-  if (!match || match[1]!.toLowerCase() !== repository.toLowerCase()) return null;
-  return Number(match[2]);
+function sameName(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** True when the pull request is a pull request of the hotfix: of a target in its code repository, or of its disclosure. */
+export function ownsPullRequest(status: HotfixStatus, pull: EventPullRequest): boolean {
+  if (sameName(pull.repository, status.codeRepository) && [status.original, ...status.forward].some(target => target.head === pull.head)) return true;
+  return (status.disclosure?.targets ?? []).some(target => sameName(target.repository, pull.repository) && target.head === pull.head);
 }
 
 /** Where a hotfix card goes after a pull request of the issue merged or closed. Null when it stays. */
-export function hotfixMove(
-  status: HotfixStatus,
-  pullRequest: number,
-  phase: string | undefined,
-  phases: HotfixRulesOptions['phases'],
-): { stage: string; text: string } | null {
-  if (!phase || phase === phases.done || phase === phases.canceled || phase === phases.forwardMerge) return null;
-  const original = status.original.pullRequest;
-  const closed = [status.original, ...status.forward].filter(target => target.pullRequest?.state === 'closed');
+export function hotfixMove(status: HotfixStatus, pull: EventPullRequest, phase: string | undefined, phases: HotfixRulesOptions['phases']): { stage: string; text: string } | null {
+  if (!phase || [phases.done, phases.canceled, phases.forwardMerge, phases.disclose].includes(phase)) return null;
+  const name = (repository: string) => (status.embargo ? repository : '');
+  const closed = [
+    ...[status.original, ...status.forward].filter(target => target.pullRequest?.state === 'closed').map(target => ({ repository: status.codeRepository, base: target.base, number: target.pullRequest!.number })),
+    ...(status.disclosure?.targets ?? []).filter(target => target.pullRequest?.state === 'closed').map(target => ({ repository: target.repository, base: target.base, number: target.pullRequest!.number })),
+  ];
   if (closed.length > 0) {
     if (phase === phases.needsPerson) return null;
     return {
       stage: phases.needsPerson,
-      text: `Pull request ${closed.map(target => `#${target.pullRequest!.number} into ${target.base}`).join(', ')} was closed without a merge, so the fix does not reach every target. A person decides what happens next.`,
+      text: `Pull request ${closed.map(target => `${name(target.repository)}#${target.number} into ${target.base}`).join(', ')} was closed without a merge, so the fix does not reach every target. A person decides what happens next.`,
     };
   }
-  if (original?.number === pullRequest && original.state === 'merged') {
-    // A card that waits for merges already had its forward merge: GitHub sent the event again.
-    if (phase === phases.merging) return null;
-    return { stage: phases.forwardMerge, text: `The original pull request #${pullRequest} into ${status.original.base} merged. The factory now opens the forward-merge pull requests.` };
+  const original = status.original.pullRequest;
+  if (original?.state === 'merged' && original.number === pull.number && sameName(pull.repository, status.codeRepository)) {
+    // A card that waits for merges or for the disclosure already had its forward merge: GitHub sent the event again.
+    if (phase === phases.merging || phase === phases.disclosureWait) return null;
+    return { stage: phases.forwardMerge, text: `The original pull request ${name(status.codeRepository)}#${original.number} into ${status.original.base} merged. The factory now opens the forward-merge pull requests.` };
+  }
+  if (status.stage === 'disclosure-wait') {
+    if (phase === phases.disclosureWait) return null;
+    return {
+      stage: phases.disclosureWait,
+      text: `Every pull request of the security fix in ${status.codeRepository} is merged. When people are ready to release, a person moves the card to Disclose, and the factory opens the public pull requests.`,
+    };
   }
   if (status.stage === 'all-merged') {
-    return { stage: phases.done, text: `Every pull request of the hotfix is merged, the one into ${status.forward[status.forward.length - 1]?.base ?? 'the final target'} too.` };
+    const text = status.embargo
+      ? 'Every public pull request of the security fix is merged. Release the lines, and then publish the security advisory.'
+      : `Every pull request of the hotfix is merged, the one into ${status.forward[status.forward.length - 1]?.base ?? 'the final target'} too.`;
+    return { stage: phases.done, text };
   }
   if (status.stage === 'confirm-skip' && phase !== phases.needsPerson) {
     const skipped = status.forward.filter(target => target.skipped).map(target => `${target.target} (${target.skipped})`);
+    const next = status.embargo ? 'move the card to Disclose when people are ready to release' : 'move the card to Done';
     return {
       stage: phases.needsPerson,
-      text: `Every pull request is merged, but the factory opened no pull request into ${skipped.join(', ')}. Confirm that the fix is not needed there, and then move the card to Done.`,
+      text: `Every pull request is merged, but the factory opened no pull request into ${skipped.join(', ')}. Confirm that the fix is not needed there, and then ${next}.`,
     };
   }
   return null;
@@ -97,19 +124,23 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
   const decide = async (event: 'pullRequestMerged' | 'pullRequestClosed', context: RuleContext): Promise<RuleDecision> => {
     const other = fallback(event);
     if (context.board !== options.boardKey || options.enabled?.() === false) return other ? other(context) : undefined;
-    const issue = issueOfCard(context.item, options.repository);
+    const issue = options.issueOf(context.item);
     const pullRequest = context.pullRequest;
-    // A pull request that is not a hotfix branch of the issue moves nothing on the hotfix board.
-    if (!issue || !pullRequest || !pullRequest.headBranch.startsWith(`hotfix/${issue}-`)) return undefined;
+    if (!issue || !pullRequest) return undefined;
+    // A pull request that is not a branch of the issue moves nothing on the hotfix board.
+    const prefixes = [`hotfix/${issue.number}-`, ...(issue.security ? [`security/${issue.number}-`] : [])];
+    if (!prefixes.some(prefix => pullRequest.headBranch.startsWith(prefix))) return undefined;
     let status: HotfixStatus | RejectedIssue;
     try {
       status = await options.status(issue);
     } catch (error) {
-      console.warn(`[hotfix] Could not read the pull requests of ${options.repository}#${issue}, so the card stays where it is: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[hotfix] Could not read the pull requests of issue #${issue.number}, so the card stays where it is: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
     }
     if (!('stage' in status)) return undefined;
-    const move = hotfixMove(status, pullRequest.number, context.item?.stages[0], options.phases);
+    const pull = { number: pullRequest.number, repository: context.repository.fullName, head: pullRequest.headBranch };
+    if (!ownsPullRequest(status, pull)) return undefined;
+    const move = hotfixMove(status, pull, context.item?.stages[0], options.phases);
     if (!move) return undefined;
     return {
       type: 'transition',

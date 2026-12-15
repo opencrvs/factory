@@ -23,3 +23,4 @@ Never merge a pull request, and never ask a tool to merge one. People review and
    - `failed`: call `hotfix_release_notes` with the version one time. If it fails again, give the message in the reason.
    - `unchanged`: give the message in the reason.
 5. Report `released`. In the reason, give the tag, the link to the release (`releaseUrl`), whether it is the latest release, and the link to the release notes pull request. Say that `init-release.yml` now starts the next patch on the line, and that GitHub CI builds and publishes the packages and the images.
+   If the notes of the release have a `### Security` subsection, also say: "This release has security fixes. Publish their security advisories now." Never publish or change an advisory yourself.

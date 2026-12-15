@@ -45,15 +45,45 @@ export type HotfixStage =
   | 'closed-unmerged'
   /** Every pull request is merged, but the factory skipped a target. A person confirms the skip. */
   | 'confirm-skip'
-  /** Every pull request is merged, the pull request into the final target too. */
+  /** Security mode: every pull request in the embargo repository is merged. A person starts the disclosure. */
+  | 'disclosure-wait'
+  /** Security mode: the disclosure started, and a public pull request is not open yet or not merged yet. */
+  | 'disclosure-open'
+  /** Every pull request is merged, the pull request into the final target too. In the security mode, every public pull request too. */
   | 'all-merged';
+
+/** A public pull request of the disclosure of a security fix. */
+export interface DisclosureTarget {
+  /** The public repository, as `owner/repo`. */
+  repository: string;
+  /** The line or the final target, for example `2.0.x` or `develop`, or the base branch of a patch. */
+  target: string;
+  base: string;
+  /** `security/<issue>-<base without dots>`, for example `security/137-20x`. */
+  head: string;
+  pullRequest: HotfixPullRequest | null;
+  /** The target is a patch that the factory kept on the security issue, not a pull request of the embargo repository. */
+  patch: boolean;
+}
+
+export interface DisclosureStatus {
+  /** A person moved the card to Disclose, and the factory recorded it on the security issue. */
+  started: boolean;
+  targets: DisclosureTarget[];
+}
 
 export interface HotfixStatus {
   issue: number;
   line: string;
   security: boolean;
+  /** The issue is in the security repository: its original and forward-merge pull requests are in the embargo repository. */
+  embargo: boolean;
+  /** The repository of the original and forward-merge pull requests, as `owner/repo`. */
+  codeRepository: string;
   original: TargetStatus & { cherryPick: CherryPick | null };
   forward: TargetStatus[];
+  /** The public pull requests of a security fix. Null for an issue that is not in the security repository. */
+  disclosure: DisclosureStatus | null;
   stage: HotfixStage;
 }
 
@@ -175,8 +205,11 @@ export async function statusOf(github: StatusGithub, check: AcceptedIssue): Prom
     issue: check.issue,
     line: check.line,
     security: check.security,
+    embargo: check.embargo,
+    codeRepository: check.codeRepository,
     original: { ...original, skipped: null, cherryPick },
     forward,
+    disclosure: null,
     stage: stageOf(original, forward),
   };
 }

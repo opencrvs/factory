@@ -104,6 +104,10 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 | `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
 | `FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY` | `opencrvs/documentation` | The repository of the release notes. |
 | `FACTORY_HOTFIX_SECURITY_LABEL` | `security` | The label of a security issue, compared without case. |
+| `FACTORY_HOTFIX_SECURITY` | on | `off` turns the security mode off. See [The security mode](#the-security-mode). |
+| `FACTORY_HOTFIX_SECURITY_REPOSITORY` | `opencrvs/security` | The private repository of the security issues. |
+| `FACTORY_HOTFIX_EMBARGO_REPOSITORY` | `opencrvs/opencrvs-embargo` | The private copy of the repository of the release lines. |
+| `FACTORY_HOTFIX_PATCH_REPOSITORIES` | `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland` | Public repositories with no private copy. An empty value means none. |
 
 ### The hotfix board
 
@@ -118,7 +122,31 @@ The hotfix board runs the hotfix process for opencrvs-core. People review and me
 5. The card waits in **Waiting for merges**. It goes to **Done** when every pull request is merged, the one into `develop` too. A pull request that a person closes without a merge sends the card to **Needs a person**.
 6. To release a line, add a card with **New card** on the hotfix board, name it `Release <line>` (for example `Release 2.0.x`), and move it to **Release**. The factory checks the version, the tag, the draft release and `CHANGELOG.md`, makes the tag `v<version>`, publishes the draft release with the notes of `CHANGELOG.md`, and opens a pull request with the release notes in the documentation repository. `init-release.yml` then starts the next patch, and GitHub CI builds the packages and images.
 
-`hotfix/rules.ts` moves the cards when the pull requests merge or close. It reads the pull requests on GitHub by their branch names. `hotfix/tools.ts` gives the agents the tools `hotfix_check_issue`, `hotfix_status`, `hotfix_skip_target`, `hotfix_release` and `hotfix_release_notes`. The tools that change something work only from the session of the right card in the right stage.
+`hotfix/rules.ts` moves the cards when the pull requests merge or close. It reads the pull requests on GitHub by their branch names. `hotfix/tools.ts` gives the agents the tools `hotfix_check_issue`, `hotfix_prepare_branch`, `hotfix_status`, `hotfix_skip_target`, `hotfix_release` and `hotfix_release_notes`, and in the security mode also `hotfix_save_patch` and `hotfix_disclose`. The tools that change something work only from the session of the right card in the right stage.
+
+#### The security mode
+
+A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet. The board takes it as a security card. Nothing of the fix becomes public until a person moves the card to **Disclose**, just before the release.
+
+1. The issue has a label `hotfix:<line>`, as in opencrvs-core. The intake route sends it to **Check**.
+2. **Planning** gives the work of each target: the line, each newer line and `develop`. A person approves the plan.
+3. **Building** opens the original pull request in `opencrvs/opencrvs-embargo`, into `release/<line>`. Before it makes a branch, the factory brings the line of the embargo repository up to date: it merges the same branch of opencrvs-core into it, as a fast-forward when it can, and pushes without force. If the merge has a conflict or the push fails, the card goes to a person.
+
+   The pull request is private, so it can describe the vulnerability and give the proof. The commit messages and the `CHANGELOG.md` entry cannot, because they become public at the disclosure.
+
+   A change to a public repository that has no private copy (`FACTORY_HOTFIX_PATCH_REPOSITORIES`) stays on the security issue as a patch (`hotfix_save_patch`).
+4. **Review** and **Forward merge** work as for a public hotfix, but in the embargo repository. Forward merge also does the extra work that the plan gives a target, for example a codemod on `develop`.
+5. When people merged every pull request in the embargo repository, the card goes to **Waiting for disclosure**.
+6. When people are ready to release, a person moves the card to **Disclose**. The factory records the disclosure on the security issue and opens the public pull requests: in opencrvs-core from `security/<issue>-<base without dots>` (for example `security/137-20x`), with the merged commits of the embargo repository, and in the patch repositories from the saved patches. The public pull requests do not describe the vulnerability.
+7. The card waits in **Waiting for merges**, and goes to **Done** when people merged every public pull request. Then release the lines, and publish the security advisory. The factory never publishes an advisory.
+
+Before you use the security mode:
+
+- Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not attach the embargo pull requests to the card or send their events. Link the patch repositories too, so that the board sees the merges of their public pull requests. Otherwise move the card to Done yourself.
+- Make the labels `hotfix:<line>` in `opencrvs/security`.
+- The GitHub App must be able to push to the release branches and `develop` of the embargo repository.
+
+When the factory cannot read the security repository, or the embargo repository does not have a line branch, it logs an error at start and turns only the security mode off.
 
 Before you turn the board on:
 
