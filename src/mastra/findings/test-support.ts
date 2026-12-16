@@ -95,6 +95,13 @@ export class MemoryFindingStore implements FindingStore {
     this.#now = now;
   }
 
+  async filedIssues(source: string): Promise<Array<{ fingerprint: string; issueNumber: number }>> {
+    return [...this.rows.values()]
+      .filter(row => row.source === source && row.issueNumber !== null)
+      .map(row => ({ fingerprint: row.fingerprint, issueNumber: row.issueNumber! }))
+      .sort((a, b) => a.issueNumber - b.issueNumber);
+  }
+
   claim<T>(key: { fingerprint: string; source: string; kind: StoredFinding['kind'] }, work: (claimed: ClaimedFinding) => Promise<T>): Promise<T> {
     const run = this.#queue.then(async () => {
       const at = this.#now();

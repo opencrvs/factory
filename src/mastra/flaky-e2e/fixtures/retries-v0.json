@@ -1,0 +1,27 @@
+[
+  {
+    "file": "packages/testland/e2e/testcases/print-certificate/birth/certified-copy-signatures.spec.ts",
+    "line": 66,
+    "title": "'Birth Certificate Certified Copy' shows the signatures of the informant, the declarer and the certifier",
+    "outcome": "flaky",
+    "attempts": [
+      {
+        "status": "failed",
+        "durationMs": 33486,
+        "error": "TRPCClientError: Conditions for action: CUSTOM were not met, action cannot be performed"
+      },
+      {
+        "status": "failed",
+        "durationMs": 37055,
+        "error": "TRPCClientError: Conditions for action: CUSTOM were not met, action cannot be performed"
+      },
+      {
+        "status": "passed",
+        "durationMs": 64438,
+        "error": ""
+      }
+    ],
+    "retryCostMs": 70541,
+    "firstError": "TRPCClientError: Conditions for action: CUSTOM were not met, action cannot be performed"
+  }
+]

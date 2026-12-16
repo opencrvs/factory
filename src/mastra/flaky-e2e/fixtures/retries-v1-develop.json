@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "file": "packages/testland/e2e/testcases/print-certificate/death/36.01-02-validation-of-printing-certificate.spec.ts",
+      "line": 23,
+      "title": "Certified copies",
+      "outcome": "unexpected",
+      "attempts": [
+        {
+          "status": "failed",
+          "durationMs": 17968,
+          "error": "TypeError: path.join is not a function"
+        },
+        {
+          "status": "failed",
+          "durationMs": 19741,
+          "error": "TypeError: path.join is not a function"
+        },
+        {
+          "status": "failed",
+          "durationMs": 18843,
+          "error": "TypeError: path.join is not a function"
+        },
+        {
+          "status": "failed",
+          "durationMs": 18966,
+          "error": "TypeError: path.join is not a function"
+        }
+      ],
+      "retryCostMs": 56552,
+      "firstError": "TypeError: path.join is not a function"
+    },
+    {
+      "file": "packages/testland/e2e/testcases/print-certificate/death/36.01-02-validation-of-printing-certificate.spec.ts",
+      "line": 101,
+      "title": "Certified copies renders spouse age correctly",
+      "outcome": "flaky",
+      "attempts": [
+        {
+          "status": "failed",
+          "durationMs": 18974,
+          "error": "TypeError: path.join is not a function"
+        },
+        {
+          "status": "passed",
+          "durationMs": 24090,
+          "error": ""
+        }
+      ],
+      "retryCostMs": 18974,
+      "firstError": "TypeError: path.join is not a function"
+    }
+  ]
+}

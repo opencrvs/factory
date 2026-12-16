@@ -126,6 +126,15 @@ describe(
       assert.deepEqual([...(await store.sourcesOfIssues([]))], []);
     });
 
+    test('gives the issues that fileFinding filed for a source, without the dry runs', async () => {
+      const github = new FakeGithub(60_000);
+      const created = await fileFinding({ store, github, now: () => now }, flakyFinding({ source: 'filed-test', fingerprint: 'filed.spec.ts › a test' }));
+      await fileFinding({ store, github, now: () => now }, flakyFinding({ source: 'filed-test', fingerprint: 'filed.spec.ts › a dry run', dryRun: true }));
+
+      assert.deepEqual(await store.filedIssues('filed-test'), [{ fingerprint: 'filed.spec.ts › a test', issueNumber: created.issueNumber }]);
+      assert.deepEqual(await store.filedIssues('no-such-source'), []);
+    });
+
     test('writes nothing when the work fails', async () => {
       const fingerprint = 'fails.spec.ts › a test';
 

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "file": "packages/testland/e2e/testcases/offline/offline-declaration-with-document.spec.ts",
+      "line": 35,
+      "title": "Birth declaration made offline with a supporting document syncs after reconnecting",
+      "outcome": "flaky",
+      "attempts": [
+        {
+          "status": "failed",
+          "durationMs": 42990,
+          "error": "Error: expect(received).toBe(expected) // Object.is equality"
+        },
+        {
+          "status": "passed",
+          "durationMs": 43356,
+          "error": ""
+        }
+      ],
+      "retryCostMs": 42990,
+      "firstError": "Error: expect(received).toBe(expected) // Object.is equality"
+    }
+  ]
+}

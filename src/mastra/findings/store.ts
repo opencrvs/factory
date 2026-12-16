@@ -128,6 +128,15 @@ export class PgFindingStore implements FindingStore {
     return new Map(rows.map(row => [row.issue_number, row.source]));
   }
 
+  /** The issues that fileFinding filed for the source, with their fingerprints. */
+  async filedIssues(source: string): Promise<Array<{ fingerprint: string; issueNumber: number }>> {
+    const { rows } = await this.#pool.query<{ fingerprint: string; issue_number: number }>(
+      `SELECT fingerprint, issue_number FROM ${FINDINGS_TABLE} WHERE source = $1 AND issue_number IS NOT NULL ORDER BY issue_number`,
+      [source],
+    );
+    return rows.map(row => ({ fingerprint: row.fingerprint, issueNumber: row.issue_number }));
+  }
+
   async claim<T>(key: { fingerprint: string; source: string; kind: FindingKind }, work: (claimed: ClaimedFinding) => Promise<T>): Promise<T> {
     const client = await this.#pool.connect();
     try {

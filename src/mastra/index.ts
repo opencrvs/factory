@@ -31,6 +31,12 @@ import { mainBoard } from './boards/main';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
+import { githubAppFlakyE2E } from './flaky-e2e/github';
+import { DailyInputIntegration } from './flaky-e2e/schedule';
+import { FLAKY_E2E_SOURCE } from './flaky-e2e/score';
+import { parseFlakyE2ESettings } from './flaky-e2e/settings';
+import { PgFlakyE2EStore } from './flaky-e2e/store';
+import { createFlakyE2EWorkflow } from './flaky-e2e/workflow';
 import { InputGateIntegration, githubAppLabels, parseInputsOff } from './input-gate';
 import { githubAppReviewLevel, ReviewLevelIntegration } from './review-level/review-level';
 import { CORE_RISK_MAP, REQUIRED_SECTIONS } from './review-level/risk-map';
@@ -251,6 +257,29 @@ const fileFinding = createFileFindingTool({
 });
 
 /**
+ * The flaky-e2e input (see flaky-e2e/). Each day at FLAKY_E2E_RUN_HOUR (UTC)
+ * it reads the retries.json files of the E2E runs of opencrvs-core, keeps
+ * their history, and files each test with FLAKY_E2E_THRESHOLD or more flaky
+ * runs in FLAKY_E2E_WINDOW_DAYS days through fileFinding. FLAKY_E2E_DRY_RUN
+ * is true until Riku turns it off. FACTORY_INPUTS_OFF can turn it off.
+ */
+const flakyE2EStore = new PgFlakyE2EStore({ connectionString: databaseUrl });
+await flakyE2EStore.migrate();
+const flakyE2ESettings = parseFlakyE2ESettings(process.env);
+const inputsOff = parseInputsOff(process.env.FACTORY_INPUTS_OFF);
+const flakyE2E = createFlakyE2EWorkflow({
+  github: githubAppFlakyE2E(github, findingsRepository),
+  history: flakyE2EStore,
+  findings: findingStore,
+  fileFinding,
+  settings: flakyE2ESettings,
+});
+console.info(
+  `[flaky-e2e] The input runs each day at ${String(flakyE2ESettings.runHourUtc).padStart(2, '0')}:00 UTC${flakyE2ESettings.dryRun ? ', in dry run' : ''}` +
+    `${inputsOff.has('all') || inputsOff.has(FLAKY_E2E_SOURCE) ? ', but FACTORY_INPUTS_OFF turns it off' : ''}.`,
+);
+
+/**
  * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, a worker moves the GitHub
  * issue of Factory work forward on that project: when the card enters the
  * build phase, when the Factory pull request is ready for review, and when
@@ -316,7 +345,18 @@ export const factory = new MastraFactory({
       },
       startLabel: START_LABEL,
       maxActive: countEnv('FACTORY_INPUT_MAX_ACTIVE', 1, 1),
-      off: parseInputsOff(process.env.FACTORY_INPUTS_OFF),
+      off: inputsOff,
+    }),
+    // Starts the flaky-e2e workflow once a day.
+    new DailyInputIntegration({
+      input: FLAKY_E2E_SOURCE,
+      run: async () => {
+        const result = await (await flakyE2E.createRun()).start({ inputData: {} });
+        return result.status === 'success' ? { ok: true, summary: result.result } : { ok: false, error: `The workflow run ended with the status ${result.status}.` };
+      },
+      schedule: flakyE2EStore,
+      runHourUtc: flakyE2ESettings.runHourUtc,
+      off: inputsOff,
     }),
     // Gives each open Factory pull request in opencrvs-core the label
     // review:proof, review:marked or review:full, and the commit status
@@ -380,7 +420,7 @@ export const mastra = new Mastra({
   storage: preparedArgs.storage,
   pubsub: preparedArgs.pubsub,
   workers: preparedArgs.workers,
-  workflows: preparedArgs.workflows,
+  workflows: { ...preparedArgs.workflows, flakyE2E },
   tools: { ...preparedArgs.tools, fileFinding },
 });
 
