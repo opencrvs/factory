@@ -23,6 +23,16 @@ const BUSY = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending'
 /** The CI runs that the tools look at: an E2E run takes about one hour. */
 const CI_LOOKBACK_MS = 6 * 60 * 60_000;
 const MAX_LOG_CHARS = 30_000;
+/** e2e_test_result gives this many lines from the end of the log of a test pod, without the noise of the install. */
+const RESULT_LOG_LINES = 80;
+/** Lines of the install that say nothing about the test. */
+const LOG_NOISE = [/^npm warn /, /WARN\s+Unsupported engine/, /defines `declaration` at the top level/];
+
+/** The end of the log of a test pod, without the noise of the install. */
+export function resultLog(log: string): string {
+  const lines = log.split('\n').filter(line => !LOG_NOISE.some(noise => noise.test(line.replace(/\x1b\[[0-9;]*m/g, ''))));
+  return lastChars(lines.slice(-RESULT_LOG_LINES).join('\n'), MAX_LOG_CHARS);
+}
 
 export function isActive(job: KubeJob): boolean {
   return job.completedAt === null && job.succeeded === 0 && job.failed === 0;
@@ -105,7 +115,7 @@ export async function testResult(options: E2EPodsToolsOptions, name: string) {
     warnings: overlapping.map(
       run => `The E2E run of CI ${run.url} used the E2E environment while the test pod ran. It clears the data of the environment, so a failure in that time can come from it.`,
     ),
-    log: lastChars(log, MAX_LOG_CHARS),
+    log: resultLog(log),
   };
 }
 
@@ -135,7 +145,7 @@ export function createE2EPodsTools(options: E2EPodsToolsOptions) {
     e2e_test_result: createTool({
       id: 'e2e_test_result',
       description:
-        'Read the state and the result of a test pod that e2e_run_test started: running, passed or failed, the counts of Playwright, the end of the log, and a warning when an E2E run of CI used the environment at the same time.',
+        `Read the state and the result of a test pod that e2e_run_test started: running, passed or failed, the counts of Playwright, the exit code, the last ${RESULT_LOG_LINES} lines of the log without the noise of the install, and a warning when an E2E run of CI used the environment at the same time.`,
       inputSchema: z.object({ job: z.string().describe('The job name that e2e_run_test gave.') }),
       execute: async input => testResult(options, input.job),
     }),

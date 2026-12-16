@@ -4,7 +4,7 @@ import { beforeEach, describe, test } from 'node:test';
 import type { CiRun, E2EPodsGithub } from './github.ts';
 import { DEFAULT_IMAGE, invalidRequest, parseE2EPodsConfig, playwrightCounts, TEST_SCRIPT, testJob, type E2EPodsConfig } from './job.ts';
 import { toJob, toPod, type KubeApi, type KubeJob, type KubePod } from './kube.ts';
-import { createE2EPodsTools, runTest, testResult } from './tools.ts';
+import { createE2EPodsTools, resultLog, runTest, testResult } from './tools.ts';
 
 const COMMIT = 'a'.repeat(40);
 const NOW = new Date('2026-12-16T10:00:00Z');
@@ -198,6 +198,21 @@ describe('e2e_test_result', () => {
 
     assert.equal(result.status, 'running');
     assert.deepEqual('warnings' in result && result.warnings.map(warning => warning.split(' used')[0]), ['The E2E run of CI https://github.com/x/runs/8']);
+  });
+
+  test('gives the end of the log without the noise of the install', () => {
+    const noise = [
+      'npm warn Unknown env config "dir". This will stop working in the next major version of npm.',
+      ' WARN  Unsupported engine: wanted: {"node":"22.x.x"} (current: {"node":"v24.17.0"})',
+      "Event 'tennis-club-membership' defines `declaration` at the top level, which is deprecated.",
+    ];
+    const log = [...Array.from({ length: 100 }, (_, index) => `install line ${index}`), ...noise, '  1 failed', 'E2E_EXIT_CODE=1'].join('\n');
+
+    const end = resultLog(log).split('\n');
+
+    assert.equal(end.length, 80);
+    assert.deepEqual(end.slice(-2), ['  1 failed', 'E2E_EXIT_CODE=1']);
+    assert.ok(!end.some(line => noise.includes(line)));
   });
 
   test('refuses a name that is not a test pod, and tells when the job is gone', async () => {
