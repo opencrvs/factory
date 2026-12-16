@@ -31,6 +31,12 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
 - The issues of the automated inputs have no `source:` or `kind:` labels. The intake routes find them by their author, the input gate reads their source from the findings table, and the agents read their kind in the section `## Source` of the body. Factory cannot read the fields of a GitHub Project.
 
+## The automated inputs
+
+- An input finds and files. It uses no model, and it files each problem only through the tool `fileFinding` (`findings/`).
+- The flaky-e2e input is in `flaky-e2e/`. `DailyInputIntegration` starts the workflow `flakyE2E` once a day. The workflow reads the `retries-shard-*` artifacts of `deploy-to-feature-environment.yml` in opencrvs-core (pull requests) and of `deploy-and-e2e.yml` in `opencrvs/opencrvs-testland-infrastructure` (develop), not of `opencrvs/e2e`. GitHub keeps these artifacts for 7 days, so the input keeps its own history in the tables `opencrvs_e2e_runs` and `opencrvs_e2e_test_attempts`.
+- `FLAKY_E2E_DRY_RUN` is true until Riku turns it off. A run that a person starts can ask for a dry run, but cannot turn it off.
+
 ## The GitHub App
 
 - The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run.
