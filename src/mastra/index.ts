@@ -28,6 +28,10 @@ import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from 
 import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL } from './boards/automations';
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard } from './boards/hotfix';
 import { mainBoard } from './boards/main';
+import { githubAppE2EPods } from './e2e-pods/github';
+import { E2EPodsIntegration } from './e2e-pods/integration';
+import { parseE2EPodsConfig } from './e2e-pods/job';
+import { inClusterKube } from './e2e-pods/kube';
 import { createFileFindingTool, DEFAULT_DAILY_LIMIT } from './findings/file-finding';
 import { githubAppFindings, parseRepositoryRef } from './findings/github';
 import { PgFindingStore } from './findings/store';
@@ -280,6 +284,20 @@ console.info(
 );
 
 /**
+ * With FACTORY_E2E_RUNS_NAMESPACE, the agents get tools to run an E2E test
+ * many times in a test pod, and to read the pods and the logs of the E2E
+ * environment (see e2e-pods/). The factory must run in Kubernetes, and its
+ * service account needs the rights of agent-pods.yaml in
+ * opencrvs-testland-infrastructure. Without the variable, there are no tools.
+ */
+function e2ePodsIntegrations(): FactoryIntegration[] {
+  const config = parseE2EPodsConfig(process.env);
+  if (!config) return [];
+  console.info(`[e2e-pods] The agents can run E2E tests in ${config.runsNamespace} against ${config.domain}, and read ${config.readNamespaces.join(', ') || 'no namespace'}.`);
+  return [new E2EPodsIntegration({ config, kube: inClusterKube(), github: githubAppE2EPods(github, config) })];
+}
+
+/**
  * With FACTORY_ISSUE_PROJECT, such as `opencrvs/4`, a worker moves the GitHub
  * issue of Factory work forward on that project: when the card enters the
  * build phase, when the Factory pull request is ready for review, and when
@@ -370,6 +388,8 @@ export const factory = new MastraFactory({
     // The agent tools of the hotfix board: check an issue, read the status
     // of its pull requests, skip a target, and release a line (see hotfix/).
     ...hotfixIntegrations(),
+    // Test pods and read access to the E2E environment for the agents (see e2e-pods/).
+    ...e2ePodsIntegrations(),
     // Each pull request that an agent opens gets "🔒 Keep e2e". With this
     // label, the opencrvs-core CI keeps the e2e environment of the pull request
     // after the tests, so the reviewer can try the change (see
