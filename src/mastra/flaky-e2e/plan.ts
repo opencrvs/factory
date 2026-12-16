@@ -90,7 +90,7 @@ export async function planFindings(
     }
     const report = reports.get(score.fingerprint);
     if (report && score.newestRunAt <= report.lastRunAt) {
-      plan.tests.push(row(score, issueNumber, 'no-new-runs', `No new flaky run since the report of ${day(report.lastRunAt)} (${report.action}).`));
+      plan.tests.push(row(score, issueNumber, 'no-new-runs', `No new flaky run since the last report, which had the runs up to ${day(report.lastRunAt)} (${report.action}).`));
       continue;
     }
     const context: FindingContext = {
