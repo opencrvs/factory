@@ -151,6 +151,20 @@ export function testJob(config: E2EPodsConfig, request: TestRequest, origin: str
         spec: {
           restartPolicy: 'Never',
           automountServiceAccountToken: false,
+          // Traefik takes the ports 80 and 443 of its node as host ports. A pod
+          // on that node cannot reach the public address of its own node, so
+          // the test pod runs on another node.
+          affinity: {
+            podAntiAffinity: {
+              requiredDuringSchedulingIgnoredDuringExecution: [
+                {
+                  labelSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } },
+                  namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } },
+                  topologyKey: 'kubernetes.io/hostname',
+                },
+              ],
+            },
+          },
           enableServiceLinks: false,
           securityContext: { seccompProfile: { type: 'RuntimeDefault' } },
           containers: [

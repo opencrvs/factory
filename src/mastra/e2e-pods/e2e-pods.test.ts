@@ -116,6 +116,8 @@ describe('the test job', () => {
     assert.equal(env.CI, 'true');
     assert.equal(container.image, DEFAULT_IMAGE);
     assert.equal(pod.automountServiceAccountToken, false);
+    // Not on the node of Traefik, which cannot reach its own public address.
+    assert.deepEqual(pod.affinity?.podAntiAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.[0]?.namespaceSelector?.matchLabels, { 'kubernetes.io/metadata.name': 'traefik' });
     assert.deepEqual(container.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     assert.deepEqual(pod.volumes, [{ name: 'work', emptyDir: { sizeLimit: '10Gi' } }]);
     assert.equal(spec.backoffLimit, 0);

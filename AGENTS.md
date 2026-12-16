@@ -41,6 +41,7 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 
 - With `FACTORY_E2E_RUNS_NAMESPACE`, `e2e-pods/` gives the agents the tools `e2e_run_test`, `e2e_test_result`, `e2e_environment_pods` and `e2e_environment_logs`. They use the service account of the factory pod. Its rights are in `environments/non-prod/factory/agent-pods.yaml` of `opencrvs/opencrvs-testland-infrastructure`.
 - An agent runs as the same user as the server and can reach the Kubernetes API, so it can use those rights without the tools too. Give the service account no other rights.
+- A pod on the node of Traefik cannot reach the public address of the E2E environment, because Traefik takes the ports 80 and 443 of that node as host ports. So a test pod never runs on the node of Traefik.
 - A test pod and an E2E run of CI share the E2E environment, and CI clears its data. `e2e_run_test` refuses to start while a CI run uses it, and `e2e_test_result` warns when a CI run started during the test.
 
 ## The GitHub App
