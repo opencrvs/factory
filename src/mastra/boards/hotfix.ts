@@ -96,7 +96,8 @@ export function hotfixInstructions(config: HotfixConfig): Record<'check' | 'plan
  * - Check: the factory checks the version label of the issue, and rejects
  *   the issue to Canceled with a comment, or sends it to Planning.
  * - Planning, Building and Review: the fix on the line of the issue, as on
- *   the Main board, but into `release/<line>`. A person approves the plan.
+ *   the Main board, but into `release/<line>`. Planning approves its own
+ *   plan, and Building starts on its own.
  * - Forward merge: when a person merges the original pull request, the
  *   GitHub rules (hotfix/rules.ts) move the card here. The agent opens one
  *   forward-merge pull request to each newer line and to the final target.
@@ -173,12 +174,16 @@ export function hotfixBoard(config: HotfixConfig): StoredBoardInput {
       {
         ...planning,
         runner: { ...planning.runner, instructions: instructions.planning },
+        // Planning approves its own plan, as on the Automations board. People still review and merge every pull request.
+        autoStart: true,
+        exitTool: { id: 'submit_plan', autoApprove: true },
         nextPhases: ['execute', intake, forwardMerge, needsPerson, done, canceled],
         outcomes: [...(planning.outcomes ?? []), toNeedsPerson],
       },
       {
         ...execute,
         runner: { ...execute.runner, instructions: instructions.execute },
+        autoStart: true,
         // forward-merge: the GitHub rules move the card there when the original pull request merges.
         nextPhases: [review, 'planning', forwardMerge, needsPerson, done, canceled],
         outcomes: [...(execute.outcomes ?? []), toNeedsPerson],

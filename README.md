@@ -114,7 +114,7 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 The hotfix board runs the hotfix process for opencrvs-core. People review and merge every pull request. The factory never merges a pull request.
 
 1. A hotfix issue has one label `hotfix:<line>` for the oldest supported line that needs the fix, for example `hotfix:2.0.x`. An intake route sends it to **Check**.
-2. **Check** rejects an issue with no version, more than one version or a version that is not supported. It writes the reason on the issue and moves the card to **Canceled**. A correct issue goes to **Planning**. A person approves the plan.
+2. **Check** rejects an issue with no version, more than one version or a version that is not supported. It writes the reason on the issue and moves the card to **Canceled**. A correct issue goes to **Planning**. Planning approves its own plan, and Building starts on its own.
 3. **Building** opens the original pull request from `hotfix/<issue>-<line without dots>` (for example `hotfix/14194-20x`) into `release/<line>`, with an entry in `CHANGELOG.md`. **Review** reviews it.
 
    The factory makes each hotfix branch as a linked branch of the issue before it pushes (`hotfix_prepare_branch`). GitHub links a pull request into a release line to the issue only this way: it reads `Fixes #<issue>` only for pull requests into the default branch, and it has no API to link a pull request by hand. GitHub cannot link a branch that exists already. Linked branches are a public preview feature of GitHub.
@@ -129,7 +129,7 @@ The hotfix board runs the hotfix process for opencrvs-core. People review and me
 A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet. The board takes it as a security card. Nothing of the fix becomes public until a person moves the card to **Disclose**, just before the release.
 
 1. The issue has a label `hotfix:<line>`, as in opencrvs-core. The intake route sends it to **Check**.
-2. **Planning** gives the work of each target: the line, each newer line and `develop`. A person approves the plan.
+2. **Planning** gives the work of each target: the line, each newer line and `develop`. Planning approves its own plan.
 3. **Building** opens the original pull request in `opencrvs/opencrvs-embargo`, into `release/<line>`. Before it makes a branch, the factory brings the line of the embargo repository up to date: it merges the same branch of opencrvs-core into it, as a fast-forward when it can, and pushes without force. If the merge has a conflict or the push fails, the card goes to a person.
 
    The pull request is private, so it can describe the vulnerability and give the proof. The commit messages and the `CHANGELOG.md` entry cannot, because they become public at the disclosure.

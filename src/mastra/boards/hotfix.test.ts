@@ -63,9 +63,10 @@ describe('the hotfix board', () => {
     assert.deepEqual(intoDisclose, ['disclosure', 'needs-person']);
     for (const { key, outcomes } of board.phases) assert.ok(!(outcomes ?? []).some(outcome => outcome.to === 'disclose'), `${key} has an outcome into Disclose`);
     assert.ok(!phase('release').autoStart);
-    assert.ok(!phase('planning').autoStart);
-    // A person approves every plan.
-    assert.deepEqual(phase('planning').exitTool, { id: 'submit_plan', autoApprove: false });
+    // Planning approves its own plan, and Planning and Building start on their own. People still merge every pull request.
+    assert.equal(phase('planning').autoStart, true);
+    assert.equal(phase('execute').autoStart, true);
+    assert.deepEqual(phase('planning').exitTool, { id: 'submit_plan', autoApprove: true });
     // Only a person reaches Release: from Intake or Needs a person.
     const intoRelease = board.phases.filter(({ nextPhases }) => nextPhases?.includes('release')).map(({ key }) => key);
     assert.deepEqual(intoRelease, ['intake', 'needs-person']);
