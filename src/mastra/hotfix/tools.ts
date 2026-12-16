@@ -135,7 +135,8 @@ export function nextSteps(status: HotfixStatus): string[] {
  * For a security card, the branch is in the embargo repository, linked to the
  * security issue. First the embargo branch of the line must have the head of
  * the same branch in the repository of the release lines. When it does not,
- * the tool returns the command that brings it up to date.
+ * the tool returns the command that replaces the embargo branch with the
+ * public one, or refuses when that would remove a fix that is not public yet.
  */
 export async function prepareBranchTool(
   options: HotfixToolsOptions,
@@ -371,7 +372,7 @@ export function createHotfixTools(options: HotfixToolsOptions) {
         'A pull request from a linked branch shows on the issue, also when it goes into a release line: closing keywords link a pull request only into the default branch.',
         'Call it in Building with the line of the issue (target 2.0.x makes hotfix/<issue>-20x), and in Forward merge with each forward target (2.1.x, develop). It changes nothing when the branch exists.',
         security
-          ? `For a security card, it first checks that the branch of the target in ${repositoryName(security.config.embargo)} has the head of the same branch in ${core}, and returns the command that brings it up to date when it does not.`
+          ? `For a security card, it first checks that the branch of the target in ${repositoryName(security.config.embargo)} has the head of the same branch in ${core}, and returns the command that replaces the embargo branch with the public one when it does not.`
           : '',
       ].join(' '),
       inputSchema: issueInput.extend({ target: z.string().min(1).describe('The line of the issue for the original branch, or a forward target such as 2.1.x or develop.') }),

@@ -130,7 +130,7 @@ A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet.
 
 1. The issue has a label `hotfix:<line>`, as in opencrvs-core. The intake route sends it to **Check**.
 2. **Planning** gives the work of each target: the line, each newer line and `develop`. Planning approves its own plan.
-3. **Building** opens the original pull request in `opencrvs/opencrvs-embargo`, into `release/<line>`. Before it makes a branch, the factory brings the line of the embargo repository up to date: it merges the same branch of opencrvs-core into it, as a fast-forward when it can, and pushes without force. If the merge has a conflict or the push fails, the card goes to a person.
+3. **Building** opens the original pull request in `opencrvs/opencrvs-embargo`, into `release/<line>`. The release branches and `develop` of the embargo repository are copies of the same branches in opencrvs-core, with no pull requests to keep them up to date. Before the factory makes a branch, it replaces the embargo branch with the public one when the embargo branch does not have its head: a forced push with a lease, so GitHub refuses it when the branch moved since the check. It does not do this while the embargo branch has a fix of the factory whose public pull request is not merged yet, because the push would remove that fix. Then, or when the push fails, the card goes to a person.
 
    The pull request is private, so it can describe the vulnerability and give the proof. The commit messages and the `CHANGELOG.md` entry cannot, because they become public at the disclosure.
 
@@ -144,7 +144,8 @@ Before you use the security mode:
 
 - Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not attach the embargo pull requests to the card or send their events. Link the patch repositories too, so that the board sees the merges of their public pull requests. Otherwise move the card to Done yourself.
 - Make the labels `hotfix:<line>` in `opencrvs/security`.
-- The GitHub App must be able to push to the release branches and `develop` of the embargo repository.
+- The GitHub App must be able to push, also with force, to the release branches and `develop` of the embargo repository.
+- Turn off `forward-merge-release-lines.yml` in the embargo repository (or all its workflows, see opencrvs-core#14574). Otherwise each push to a release branch there opens a forward-merge pull request such as opencrvs-embargo#60.
 
 When the factory cannot read the security repository, or the embargo repository does not have a line branch, it logs an error at start and turns only the security mode off.
 

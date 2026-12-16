@@ -5,8 +5,11 @@
  * vulnerability that is not public yet. The factory does the whole hotfix in
  * the private embargo repository (opencrvs/opencrvs-embargo): the original
  * pull request into `release/<line>` and the forward-merge pull requests, as
- * for a public hotfix. Before it makes a branch, it brings the embargo line up
- * to date with the line in opencrvs-core.
+ * for a public hotfix. The release branches and `develop` of the embargo
+ * repository are copies of the same branches in opencrvs-core. Before the
+ * factory makes a branch, it replaces the embargo branch with the public one
+ * when the embargo branch does not have its head, unless the embargo branch
+ * has a fix that is not public yet.
  *
  * A change to a public repository that has no private copy, such as
  * opencrvs-countryconfig, stays on the security issue as a patch.
@@ -197,32 +200,64 @@ export async function readSecurityStatus(config: HotfixConfig, core: Pick<Hotfix
   return { ...status, disclosure, stage: securityStage(status.stage, disclosure) };
 }
 
+/** A fix that the factory merged into an embargo branch, and whose public pull request into the same branch is not merged yet. */
+export interface UndisclosedFix {
+  /** The pull request in the embargo repository. */
+  number: number;
+  /** The security issue. */
+  issue: number;
+  head: string;
+}
+
 /** Whether the embargo branch of a line has the head of the same branch in the repository of the release lines. */
 export type LineSync =
   | { status: 'up-to-date'; base: string; embargoHead: string }
   | { status: 'sync-needed'; base: string; coreHead: string; embargoHead: string; command: string; message: string }
+  | { status: 'blocked'; base: string; undisclosed: UndisclosedFix[]; message: string }
   | { status: 'failed'; base: string; message: string };
 
 /**
- * The command that brings the embargo branch `base` up to date. Run it in the
- * checkout of the embargo repository. It merges `base` of the repository of
- * the release lines into it, as a fast-forward when it can, and pushes
- * without force, so GitHub refuses it when the branch moved in the meantime.
+ * The command that makes the embargo branch `base` the same as `base` in the
+ * repository of the release lines. Run it in the checkout of the embargo
+ * repository. The branches of the embargo repository are copies of the public
+ * branches, so the push replaces the branch. The lease names the head that
+ * the check read: GitHub refuses the push when the branch moved since then.
  */
-export function syncCommand(core: RepositoryRef, base: string): string {
+export function syncCommand(core: RepositoryRef, base: string, embargoHead: string): string {
   return [
-    `git fetch origin +refs/heads/${base}:refs/remotes/origin/${base}`,
     `git fetch https://github.com/${repositoryName(core)}.git +refs/heads/${base}:refs/remotes/core/${base}`,
-    `git checkout --detach refs/remotes/origin/${base}`,
-    `git merge --no-edit -m "Bring ${base} up to date with ${repositoryName(core)}" refs/remotes/core/${base}`,
-    `git push origin HEAD:refs/heads/${base}`,
+    `git push --force-with-lease=refs/heads/${base}:${embargoHead} origin refs/remotes/core/${base}:refs/heads/${base}`,
   ].join(' && ');
 }
 
-/** Checks that the embargo branch `base` has the head of `base` in the repository of the release lines. */
+const FACTORY_HEAD = /^hotfix\/(\d+)-/;
+
+/**
+ * The fixes that the factory merged into the embargo branch `base`, and whose
+ * public pull request into `base` (from `security/<issue>-...`) is not merged
+ * yet. A forced update of the branch would remove them from it.
+ */
+export async function undisclosedFixes(core: Pick<HotfixGithub, 'pullRequestsFrom'>, embargo: Pick<HotfixGithub, 'mergedPullRequestsInto'>, base: string): Promise<UndisclosedFix[]> {
+  const undisclosed: UndisclosedFix[] = [];
+  for (const pull of await embargo.mergedPullRequestsInto(base)) {
+    const issue = pull.factory ? FACTORY_HEAD.exec(pull.head)?.[1] : undefined;
+    if (!issue) continue;
+    const disclosed = (await core.pullRequestsFrom(disclosureBranch(Number(issue), base))).some(entry => entry.base === base && entry.state === 'merged');
+    if (!disclosed) undisclosed.push({ number: pull.number, issue: Number(issue), head: pull.head });
+  }
+  return undisclosed;
+}
+
+/**
+ * Checks that the embargo branch `base` has the head of `base` in the
+ * repository of the release lines. When it does not, returns the command
+ * that replaces the embargo branch with the public one. It refuses when the
+ * embargo branch has a fix of the factory that is not public yet, because the
+ * replacement would remove it.
+ */
 export async function embargoLineSync(
   config: HotfixConfig,
-  core: Pick<HotfixGithub, 'branchHead'>,
+  core: Pick<HotfixGithub, 'branchHead' | 'pullRequestsFrom'>,
   sites: Pick<SecuritySites, 'config' | 'embargo'>,
   base: string,
 ): Promise<LineSync> {
@@ -242,16 +277,30 @@ export async function embargoLineSync(
   }
   const relation = await sites.embargo.compare(coreHead, embargoHead);
   if (relation === 'identical' || relation === 'ahead') return { status: 'up-to-date', base, embargoHead };
+  const undisclosed = await undisclosedFixes(core, sites.embargo, base);
+  if (undisclosed.length > 0) {
+    const fixes = undisclosed.map(fix => `#${fix.number} (${repositoryName(sites.config.issues)}#${fix.issue})`).join(', ');
+    return {
+      status: 'blocked',
+      base,
+      undisclosed,
+      message: [
+        `${base} in ${embargoName} does not have the head of ${base} in ${coreName}, but it has fixes that are not public yet: ${fixes}.`,
+        `Replacing the branch with ${base} of ${coreName} would remove them, so the factory does not do it. Report the outcome to a person.`,
+        `A person waits until those fixes are disclosed, or updates ${base} in ${embargoName} by hand.`,
+      ].join(' '),
+    };
+  }
   return {
     status: 'sync-needed',
     base,
     coreHead,
     embargoHead,
-    command: syncCommand(config.repository, base),
+    command: syncCommand(config.repository, base, embargoHead),
     message: [
-      `${base} in ${embargoName} does not have the head of ${base} in ${coreName} (${coreHead.slice(0, 8)}). Bring it up to date first.`,
-      `In the checkout of ${embargoName}, run the command. It merges ${base} of ${coreName} into ${base} of ${embargoName}, as a fast-forward when it can, and pushes without force.`,
-      'If the merge has a conflict or the push fails, run `git merge --abort` when a merge is in progress, and report the outcome to a person. Never force-push.',
+      `${base} in ${embargoName} does not have the head of ${base} in ${coreName} (${coreHead.slice(0, 8)}). Make it the same first.`,
+      `In the checkout of ${embargoName}, run the command. It replaces ${base} of ${embargoName} with ${base} of ${coreName}. Use exactly this command: its lease makes GitHub refuse the push when the branch moved since the check.`,
+      'If the push fails, report the outcome to a person. Do not force-push in any other way.',
       'Then call hotfix_prepare_branch again.',
     ].join(' '),
   };

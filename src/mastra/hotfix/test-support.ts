@@ -120,6 +120,11 @@ export class FakeCore implements HotfixGithub {
   async canRead() {
     return this.readable;
   }
+  /** The merged pull requests that a person, not the Factory GitHub App, opened. */
+  personPulls = new Set<number>();
+  async mergedPullRequestsInto(base: string) {
+    return this.pulls.filter(entry => entry.base === base && entry.state === 'merged').map(entry => ({ number: entry.number, head: entry.head, factory: !this.personPulls.has(entry.number) }));
+  }
   async getIssue(number: number) {
     return this.issues.get(number) ?? null;
   }

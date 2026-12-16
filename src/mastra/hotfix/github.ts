@@ -45,6 +45,8 @@ export interface HotfixGithub extends StatusGithub, ReleaseGithub {
   compare(base: string, head: string): Promise<CompareStatus>;
   /** True when the GitHub App can read the repository. */
   canRead(): Promise<boolean>;
+  /** The merged pull requests into a branch, with their head branch, and whether the Factory GitHub App opened them. */
+  mergedPullRequestsInto(base: string): Promise<Array<{ number: number; head: string; factory: boolean }>>;
 }
 
 const LINKED_BRANCH_QUERY = `
@@ -185,6 +187,11 @@ export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: s
         if (notFound(error)) return false;
         throw error;
       }
+    },
+    async mergedPullRequestsInto(base) {
+      const octokit = await client();
+      const pulls = await octokit.paginate(octokit.rest.pulls.list, { ...repo, base, state: 'closed', per_page: 100 });
+      return pulls.filter(pull => pull.merged_at).map(pull => ({ number: pull.number, head: pull.head.ref, factory: pull.user?.login === appLogin }));
     },
     async pullRequestsFrom(head) {
       const octokit = await client();

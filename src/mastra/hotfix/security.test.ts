@@ -148,24 +148,38 @@ describe('embargoLineSync', () => {
     assert.deepEqual(await embargoLineSync(CONFIG, core, sites, 'release/2.0.x'), { status: 'up-to-date', base: 'release/2.0.x', embargoHead: 'sha-20x' });
   });
 
-  test('gives the command that merges the line into the embargo branch and pushes without force', async () => {
+  test('gives the command that replaces the embargo branch with the public one, with a lease on the head that it read', async () => {
     const core = new FakeCore();
     const { sites, embargo } = fakeSecurity();
     embargo.branches.set('develop', 'old-develop');
     const sync = await embargoLineSync(CONFIG, core, sites, 'develop');
-    assert.equal(sync.status, 'sync-needed');
     assert.ok(sync.status === 'sync-needed');
-    assert.equal(sync.command, syncCommand(CONFIG.repository, 'develop'));
+    assert.equal(sync.command, syncCommand(CONFIG.repository, 'develop', 'old-develop'));
     assert.equal(
       sync.command,
       [
-        'git fetch origin +refs/heads/develop:refs/remotes/origin/develop',
         'git fetch https://github.com/opencrvs/opencrvs-core.git +refs/heads/develop:refs/remotes/core/develop',
-        'git checkout --detach refs/remotes/origin/develop',
-        'git merge --no-edit -m "Bring develop up to date with opencrvs/opencrvs-core" refs/remotes/core/develop',
-        'git push origin HEAD:refs/heads/develop',
+        'git push --force-with-lease=refs/heads/develop:old-develop origin refs/remotes/core/develop:refs/heads/develop',
       ].join(' && '),
     );
+  });
+
+  test('refuses while the embargo branch has a fix of the factory that is not public yet, and ignores the pull requests of people', async () => {
+    const core = new FakeCore();
+    const { sites, embargo } = fakeSecurity();
+    embargo.branches.set('release/2.1.x', 'old-21x');
+    embargo.pulls.push(
+      pull({ number: 3, base: 'release/2.1.x', head: 'hotfix/120-into-21x', state: 'merged' }),
+      pull({ number: 4, base: 'release/2.1.x', head: 'hotfix/121-21x', state: 'merged' }),
+      pull({ number: 5, base: 'release/2.1.x', head: 'hotfix/122-21x', state: 'open' }),
+      pull({ number: 6, base: 'release/2.0.x', head: 'hotfix/123-20x', state: 'merged' }),
+    );
+    embargo.personPulls.add(4);
+    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x');
+    assert.ok(sync.status === 'blocked');
+    assert.deepEqual(sync.undisclosed, [{ number: 3, issue: 120, head: 'hotfix/120-into-21x' }]);
+    core.pulls.push(pull({ number: 50, base: 'release/2.1.x', head: 'security/120-21x', state: 'merged' }));
+    assert.equal((await embargoLineSync(CONFIG, core, sites, 'release/2.1.x')).status, 'sync-needed');
   });
 
   test('fails when a branch cannot be read', async () => {
