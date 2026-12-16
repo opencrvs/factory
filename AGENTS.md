@@ -37,6 +37,12 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - The flaky-e2e input is in `flaky-e2e/`. `DailyInputIntegration` starts the workflow `flakyE2E` once a day. The workflow reads the `retries-shard-*` artifacts of `deploy-to-feature-environment.yml` in opencrvs-core (pull requests) and of `deploy-and-e2e.yml` in `opencrvs/opencrvs-testland-infrastructure` (develop), not of `opencrvs/e2e`. GitHub keeps these artifacts for 7 days, so the input keeps its own history in the tables `opencrvs_e2e_runs` and `opencrvs_e2e_test_attempts`.
 - `FLAKY_E2E_DRY_RUN` is true until Riku turns it off. A run that a person starts can ask for a dry run, but cannot turn it off.
 
+## Test pods
+
+- With `FACTORY_E2E_RUNS_NAMESPACE`, `e2e-pods/` gives the agents the tools `e2e_run_test`, `e2e_test_result`, `e2e_environment_pods` and `e2e_environment_logs`. They use the service account of the factory pod. Its rights are in `environments/non-prod/factory/agent-pods.yaml` of `opencrvs/opencrvs-testland-infrastructure`.
+- An agent runs as the same user as the server and can reach the Kubernetes API, so it can use those rights without the tools too. Give the service account no other rights.
+- A test pod and an E2E run of CI share the E2E environment, and CI clears its data. `e2e_run_test` refuses to start while a CI run uses it, and `e2e_test_result` warns when a CI run started during the test.
+
 ## The GitHub App
 
 - The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run.
