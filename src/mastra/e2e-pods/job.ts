@@ -1,3 +1,5 @@
+import type { V1Job } from '@kubernetes/client-node';
+
 /** The settings of the E2E pod tools. parseE2EPodsConfig() reads them from the environment. */
 export interface E2EPodsConfig {
   /** The namespace where the factory starts its test pods. */
@@ -123,7 +125,7 @@ const DEADLINE_SECONDS = 3 * 60 * 60;
 const KEEP_SECONDS = 24 * 60 * 60;
 
 /** The Kubernetes Job of a test pod. */
-export function testJob(config: E2EPodsConfig, request: TestRequest, origin: string): Record<string, unknown> {
+export function testJob(config: E2EPodsConfig, request: TestRequest, origin: string): V1Job {
   const labels = { ...JOB_LABELS };
   return {
     apiVersion: 'batch/v1',
