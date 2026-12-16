@@ -20,14 +20,20 @@ export interface ProjectRef {
   number: number;
 }
 
-/** The status that the issue gets at each step of the Factory work. */
-export interface IssueStatuses {
-  /** The card enters the build phase. */
-  building: string;
-  /** A pull request of the Factory GitHub App that closes the issue opens, or is ready for review. */
-  inReview: string;
-  /** That pull request merges. */
-  merged: string;
+/** The steps of the Factory work that set a status, and the cards and issues that they apply to. */
+export interface StatusSteps {
+  /** The status that the issue gets when its card enters a stage, by stage id. For example `{ execute: 'In Development' }`. */
+  stages: Readonly<Record<string, string>>;
+  /**
+   * The status that the issue gets when a pull request of the Factory GitHub
+   * App that closes the issue is ready for review, and when it merges.
+   * Without it, the worker reads no pull requests.
+   */
+  pullRequests?: { inReview: string; merged: string };
+  /** Only the cards on this board. Default: the cards on every board. */
+  board?: string;
+  /** Only the issues of these repositories, as `owner/repo`. Default: the issues of every repository. */
+  repositories?: readonly string[];
 }
 
 /**
@@ -37,6 +43,8 @@ export interface IssueStatuses {
 export interface StatusCard {
   /** For a card from a GitHub issue: integrationId "github", type "issue" and the issue URL. */
   externalSource: { integrationId: string; type: string; url?: string } | null;
+  /** The key of the board of the card. */
+  board?: string | null;
   stageHistory: Array<{ stage: string; enteredAt: string }>;
 }
 
@@ -90,9 +98,9 @@ export interface StatusEvent {
 
 export interface IssueStatusOptions {
   github: IssueStatusGithub;
-  statuses: IssueStatuses;
-  /** The stage id of the build phase on the board, for example "execute". */
-  buildStage: string;
+  steps: StatusSteps;
+  /** The id of the integration and of its worker, and the prefix of its log lines. Default: `issue-status`. */
+  name?: string;
   /** How often the worker looks for new steps. */
   intervalMs?: number;
   /**
@@ -105,28 +113,31 @@ export interface IssueStatusOptions {
   now?: () => Date;
 }
 
+const DEFAULT_NAME = 'issue-status';
 const DEFAULT_INTERVAL_MS = 2 * 60_000;
 const DEFAULT_OVERLAP_MS = 15 * 60_000;
 
 /**
  * Moves the GitHub issue of Factory work forward on a project of the GitHub
- * organization:
- * - to `building` when the card of the issue enters the build phase,
- * - to `inReview` when a pull request of the Factory GitHub App that closes
- *   the issue opens or is ready for review,
- * - to `merged` when that pull request merges.
+ * organization (see `StatusSteps`):
+ * - when the card of the issue enters a stage of `steps.stages`,
+ * - when a pull request of the Factory GitHub App that closes the issue opens
+ *   or is ready for review, and when it merges (`steps.pullRequests`).
  *
  * A worker looks for these steps every few minutes. It acts only on steps
  * that happened since its last look, so a status that a person moved back,
  * for example after QA, stays there. It also moves an issue only forward: an
  * issue that is already at a later status does not change. Pull requests
  * that people open do not change the status.
+ *
+ * Each instance needs its own `name`: Factory takes one integration for each id.
  */
 export class IssueStatusIntegration implements FactoryIntegration {
-  readonly id = 'issue-status';
+  readonly id: string;
   readonly #options: IssueStatusOptions;
 
   constructor(options: IssueStatusOptions) {
+    this.id = options.name ?? DEFAULT_NAME;
     this.#options = options;
   }
 
@@ -137,13 +148,14 @@ export class IssueStatusIntegration implements FactoryIntegration {
   workers(ctx: IntegrationContext): MastraWorker[] {
     const cards = ctx.runtime?.keptCards;
     if (!cards) {
-      console.warn('[issue-status] Factory gives no cards to workers, so the issue status does not change.');
+      console.warn(`[${this.id}] Factory gives no cards to workers, so the issue status does not change.`);
       return [];
     }
     const options = this.#options;
     const seen = new SeenEvents();
     return [
-      new IssueStatusWorker(window => sweepIssueStatus({ ...options, cards, seen }, window), {
+      new IssueStatusWorker(window => sweepIssueStatus({ github: options.github, steps: options.steps, name: this.id, cards, seen }, window), {
+        name: this.id,
         intervalMs: options.intervalMs ?? DEFAULT_INTERVAL_MS,
         overlapMs: options.overlapMs ?? DEFAULT_OVERLAP_MS,
         now: options.now ?? (() => new Date()),
@@ -152,13 +164,14 @@ export class IssueStatusIntegration implements FactoryIntegration {
   }
 
   diagnostics(): Record<string, unknown> {
-    return { configured: true, buildStage: this.#options.buildStage, statuses: this.#options.statuses };
+    const { stages, pullRequests, board, repositories } = this.#options.steps;
+    return { configured: true, stages, pullRequests: pullRequests ?? null, board: board ?? null, repositories: repositories ?? null };
   }
 }
 
 /** Runs a sweep for each time window, one after the other. Factory runs one replica, so it needs no lease. */
 export class IssueStatusWorker extends MastraWorker {
-  readonly name = 'issue-status';
+  readonly name: string;
   readonly #sweep: (window: { from: Date; to: Date }) => Promise<unknown>;
   readonly #intervalMs: number;
   readonly #overlapMs: number;
@@ -170,9 +183,10 @@ export class IssueStatusWorker extends MastraWorker {
 
   constructor(
     sweep: (window: { from: Date; to: Date }) => Promise<unknown>,
-    options: { intervalMs: number; overlapMs: number; now: () => Date },
+    options: { name?: string; intervalMs: number; overlapMs: number; now: () => Date },
   ) {
     super();
+    this.name = options.name ?? DEFAULT_NAME;
     this.#sweep = sweep;
     this.#intervalMs = options.intervalMs;
     this.#overlapMs = options.overlapMs;
@@ -207,7 +221,7 @@ export class IssueStatusWorker extends MastraWorker {
       this.#lastTo = to;
     } catch (error) {
       // The next sweep looks at this window again.
-      console.warn(`[issue-status] The sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[${this.name}] The sweep failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -255,63 +269,72 @@ export function statusEvents(input: {
   pullRequests: readonly FactoryPullRequest[];
   from: Date;
   to: Date;
-  buildStage: string;
-  statuses: IssueStatuses;
+  steps: StatusSteps;
 }): StatusEvent[] {
+  const { steps } = input;
   const inWindow = (at: string | null): at is string => {
     const time = at ? Date.parse(at) : NaN;
     return time >= input.from.getTime() && time < input.to.getTime();
   };
+  const repositories = steps.repositories ? new Set(steps.repositories.map(name => name.toLowerCase())) : null;
+  const included = (issue: IssueRef) => !repositories || repositories.has(`${issue.owner}/${issue.repo}`.toLowerCase());
   const events: StatusEvent[] = [];
   for (const card of input.cards) {
+    if (steps.board !== undefined && card.board !== steps.board) continue;
     const issue = issueOf(card);
-    if (!issue) continue;
+    if (!issue || !included(issue)) continue;
     for (const entry of card.stageHistory) {
-      if (entry.stage === input.buildStage && inWindow(entry.enteredAt)) {
-        events.push({ issue, status: input.statuses.building, at: entry.enteredAt, what: `its card entered the ${input.buildStage} phase` });
+      const status = Object.hasOwn(steps.stages, entry.stage) ? steps.stages[entry.stage] : undefined;
+      if (status && inWindow(entry.enteredAt)) {
+        events.push({ issue, status, at: entry.enteredAt, what: `its card entered the ${entry.stage} phase` });
       }
     }
   }
-  for (const pullRequest of input.pullRequests) {
-    const step =
-      pullRequest.state === 'MERGED' && inWindow(pullRequest.mergedAt)
-        ? { status: input.statuses.merged, at: pullRequest.mergedAt, what: `${pullRequest.url} merged` }
-        : pullRequest.state === 'OPEN' && !pullRequest.isDraft
-          ? [pullRequest.readyAt, pullRequest.createdAt]
-              .filter(inWindow)
-              .map(at => ({ status: input.statuses.inReview, at, what: `${pullRequest.url} is ready for review` }))[0]
-          : undefined;
-    if (!step) continue;
-    for (const issue of pullRequest.closes) events.push({ issue, ...step });
+  const statuses = steps.pullRequests;
+  if (statuses) {
+    for (const pullRequest of input.pullRequests) {
+      const step =
+        pullRequest.state === 'MERGED' && inWindow(pullRequest.mergedAt)
+          ? { status: statuses.merged, at: pullRequest.mergedAt, what: `${pullRequest.url} merged` }
+          : pullRequest.state === 'OPEN' && !pullRequest.isDraft
+            ? [pullRequest.readyAt, pullRequest.createdAt]
+                .filter(inWindow)
+                .map(at => ({ status: statuses.inReview, at, what: `${pullRequest.url} is ready for review` }))[0]
+            : undefined;
+      if (!step) continue;
+      for (const issue of pullRequest.closes.filter(included)) events.push({ issue, ...step });
+    }
   }
   return events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 /** Looks for the steps in the window and sets the status of each issue. Returns the changes, for tests. */
 export async function sweepIssueStatus(
-  deps: { cards: StatusCardSource; github: IssueStatusGithub; statuses: IssueStatuses; buildStage: string; seen: SeenEvents },
+  deps: { cards: StatusCardSource; github: IssueStatusGithub; steps: StatusSteps; seen: SeenEvents; name?: string },
   window: { from: Date; to: Date },
 ): Promise<string[]> {
+  const log = `[${deps.name ?? DEFAULT_NAME}]`;
   const cards: StatusCard[] = [];
   for (const project of await deps.cards.projects()) {
     cards.push(...(await deps.cards.cards({ orgId: project.orgId, factoryProjectId: project.id })));
   }
-  const pullRequests = await deps.github.factoryPullRequests(window.from);
-  const events = statusEvents({ cards, pullRequests, ...window, buildStage: deps.buildStage, statuses: deps.statuses });
+  // Without pull request steps, the worker does not search GitHub for pull requests.
+  const pullRequests = deps.steps.pullRequests ? await deps.github.factoryPullRequests(window.from) : [];
+  const events = statusEvents({ cards, pullRequests, ...window, steps: deps.steps });
 
   const changes: string[] = [];
   for (const event of events) {
     if (deps.seen.has(event)) continue;
     try {
-      const change = await setStatus(deps.github, event);
+      const change = await setStatus(deps.github, event, log);
       if (change) {
         changes.push(change);
-        console.info(`[issue-status] ${change}, because ${event.what}.`);
+        console.info(`${log} ${change}, because ${event.what}.`);
       }
       deps.seen.add(event);
     } catch (error) {
       // The step is not marked as seen, so the next sweep tries it again.
-      console.warn(`[issue-status] Could not set ${issueName(event.issue)} to "${event.status}": ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`${log} Could not set ${issueName(event.issue)} to "${event.status}": ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   deps.seen.forgetBefore(window.from);
@@ -319,12 +342,12 @@ export async function sweepIssueStatus(
 }
 
 /** Sets the status when the issue moves forward. Returns what changed, or null. */
-async function setStatus(github: IssueStatusGithub, event: StatusEvent): Promise<string | null> {
+async function setStatus(github: IssueStatusGithub, event: StatusEvent, log: string): Promise<string | null> {
   const name = issueName(event.issue);
   const found = await github.issueOnProject(event.issue);
   const option = found?.options.find(({ name: optionName }) => optionName === event.status);
   if (!found || !option) {
-    console.warn(`[issue-status] The project has no "${event.status}" option in its ${STATUS_FIELD} field.`);
+    console.warn(`${log} The project has no "${event.status}" option in its ${STATUS_FIELD} field.`);
     return null;
   }
   if (!found.item) return null;
@@ -359,15 +382,16 @@ export function reasonToKeep(options: string[], current: string | null, target: 
 }
 
 /**
- * Reads FACTORY_ISSUE_PROJECT: the organization and the number of the
- * project, such as `opencrvs/4`. Undefined when it is not set.
+ * Reads a project setting such as FACTORY_ISSUE_PROJECT: the organization and
+ * the number of the project, such as `opencrvs/4`. Undefined when it is not
+ * set. `variable` names the setting in the error.
  */
-export function parseProjectRef(raw: string | undefined): ProjectRef | undefined {
+export function parseProjectRef(raw: string | undefined, variable = 'FACTORY_ISSUE_PROJECT'): ProjectRef | undefined {
   const value = raw?.trim();
   if (!value) return undefined;
   const match = /^([A-Za-z0-9-]+)\/(\d+)$/.exec(value);
   if (!match?.[1] || !match[2]) {
-    throw new Error(`FACTORY_ISSUE_PROJECT has an incorrect value "${value}". Use <organization>/<project number>, for example opencrvs/4.`);
+    throw new Error(`${variable} has an incorrect value "${value}". Use <organization>/<project number>, for example opencrvs/4.`);
   }
   return { owner: match[1], number: Number(match[2]) };
 }

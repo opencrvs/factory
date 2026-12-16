@@ -48,6 +48,7 @@ import { checkHotfixConfig, checkSecurityConfig, parseHotfixConfig, repositoryNa
 import { githubAppDocs, githubAppHotfix, type HotfixGithub } from './hotfix/github';
 import { factoryCardOf, HotfixIntegration } from './hotfix/integration';
 import { hotfixGithubRules } from './hotfix/rules';
+import { parseSecurityProject, securityStatusSteps } from './hotfix/project-status';
 import { issueRefOf, readSecurityStatus, type SecuritySites } from './hotfix/security';
 import { readHotfixStatus } from './hotfix/status';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
@@ -302,18 +303,40 @@ function e2ePodsIntegrations(): FactoryIntegration[] {
  * issue of Factory work forward on that project: when the card enters the
  * build phase, when the Factory pull request is ready for review, and when
  * it merges (see issue-status.ts). Without it, Factory does not change the
- * status of an issue.
+ * status of an issue. The security mode adds its own worker for the Security
+ * project.
  */
 function issueStatusIntegrations(): FactoryIntegration[] {
+  return [...coreIssueStatusIntegrations(), ...securityIssueStatusIntegrations()];
+}
+
+function coreIssueStatusIntegrations(): FactoryIntegration[] {
   const project = parseProjectRef(process.env.FACTORY_ISSUE_PROJECT);
   if (!project) return [];
   return [
     new IssueStatusIntegration({
       github: githubAppIssueStatus(github, project, githubAppSlug),
-      // The stage id of the Building phase on the board.
-      buildStage: 'execute',
-      // The options of the Status field on the "OpenCRVS Core" project.
-      statuses: { building: 'In Development', inReview: 'In Code Review', merged: 'Ready for release' },
+      // The options of the Status field on the "OpenCRVS Core" project. `execute` is the stage id of the Building phase.
+      steps: { stages: { execute: 'In Development' }, pullRequests: { inReview: 'In Code Review', merged: 'Ready for release' } },
+    }),
+  ];
+}
+
+/**
+ * In the security mode, a second worker moves the security issues forward on
+ * the Security project (FACTORY_HOTFIX_SECURITY_PROJECT, default opencrvs/17)
+ * as their cards move on the hotfix board (see hotfix/project-status.ts).
+ */
+function securityIssueStatusIntegrations(): FactoryIntegration[] {
+  if (!hotfixSecurity) return [];
+  const project = parseSecurityProject(process.env);
+  if (!project) return [];
+  console.info(`[hotfix] The security issues move forward on project ${project.owner}/${project.number} as their cards move.`);
+  return [
+    new IssueStatusIntegration({
+      name: 'security-issue-status',
+      github: githubAppIssueStatus(github, project, githubAppSlug),
+      steps: securityStatusSteps(hotfixSecurity.config),
     }),
   ];
 }

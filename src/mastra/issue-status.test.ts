@@ -14,9 +14,10 @@ import {
   type IssueRef,
   type IssueStatusGithub,
   type StatusCard,
+  type StatusSteps,
 } from './issue-status.ts';
 
-const STATUSES = { building: 'In Development', inReview: 'In Code Review', merged: 'Ready for release' };
+const STEPS: StatusSteps = { stages: { execute: 'In Development' }, pullRequests: { inReview: 'In Code Review', merged: 'Ready for release' } };
 const OPTIONS = ['Triage', 'Backlog', 'Ready to build', 'In Development', 'In Code Review', 'Ready for release', 'Ready for QA', 'Completed'];
 const FROM = new Date('2026-12-08T10:00:00Z');
 const TO = new Date('2026-12-08T10:02:00Z');
@@ -48,8 +49,8 @@ function pullRequest(overrides: Partial<FactoryPullRequest> = {}): FactoryPullRe
   };
 }
 
-function events(cards: StatusCard[], pullRequests: FactoryPullRequest[]) {
-  return statusEvents({ cards, pullRequests, from: FROM, to: TO, buildStage: 'execute', statuses: STATUSES }).map(
+function events(cards: StatusCard[], pullRequests: FactoryPullRequest[], steps: StatusSteps = STEPS) {
+  return statusEvents({ cards, pullRequests, from: FROM, to: TO, steps }).map(
     ({ issue, status, at }) => `${issue.number} ${status} ${at}`,
   );
 }
@@ -87,6 +88,41 @@ describe('statusEvents', () => {
       '123 In Development 2026-12-08T10:01:30Z',
     ]);
   });
+
+  test('a status for each stage of the steps that the card entered in the window', () => {
+    const steps: StatusSteps = { stages: { execute: 'In Development', disclose: 'Disclosed' } };
+    const moved: StatusCard = {
+      ...card(BEFORE),
+      stageHistory: [
+        { stage: 'execute', enteredAt: BEFORE },
+        { stage: 'merging', enteredAt: '2026-12-08T10:00:30Z' },
+        { stage: 'disclose', enteredAt: IN_WINDOW },
+      ],
+    };
+
+    assert.deepEqual(events([moved], [], steps), [`123 Disclosed ${IN_WINDOW}`]);
+  });
+
+  test('only the cards on the board of the steps', () => {
+    const steps: StatusSteps = { ...STEPS, board: 'hotfix' };
+
+    assert.deepEqual(events([{ ...card(IN_WINDOW), board: 'hotfix' }], [], steps), [`123 In Development ${IN_WINDOW}`]);
+    assert.deepEqual(events([{ ...card(IN_WINDOW), board: 'work' }], [], steps), []);
+    assert.deepEqual(events([card(IN_WINDOW)], [], steps), [], 'a card with no board');
+  });
+
+  test('only the issues of the repositories of the steps', () => {
+    const steps: StatusSteps = { ...STEPS, repositories: ['OpenCRVS/Security'] };
+    const security = card(IN_WINDOW, 'https://github.com/opencrvs/security/issues/137');
+    const securityIssue: IssueRef = { owner: 'opencrvs', repo: 'security', number: 137 };
+
+    assert.deepEqual(events([security, card(IN_WINDOW)], [], steps), [`137 In Development ${IN_WINDOW}`]);
+    assert.deepEqual(events([], [pullRequest({ closes: [ISSUE_123, securityIssue] })], steps), [`137 In Code Review ${IN_WINDOW}`]);
+  });
+
+  test('no pull request steps when the steps have no pull request statuses', () => {
+    assert.deepEqual(events([card(IN_WINDOW)], [pullRequest()], { stages: STEPS.stages }), [`123 In Development ${IN_WINDOW}`]);
+  });
 });
 
 function onProject(status: string | null, overrides: Partial<IssueOnProject> = {}): IssueOnProject {
@@ -105,6 +141,7 @@ function setup({
   pullRequests = [] as FactoryPullRequest[],
   statuses = new Map<number, IssueOnProject | null>([[123, onProject('Ready to build')]]),
   failSet = 0,
+  steps = STEPS,
 } = {}) {
   const calls = { since: [] as Date[], set: [] as string[] };
   let failures = failSet;
@@ -129,8 +166,7 @@ function setup({
       cards: async ({ factoryProjectId }: { factoryProjectId: string }) => (factoryProjectId === 'project-1' ? cards : []),
     },
     github,
-    statuses: STATUSES,
-    buildStage: 'execute',
+    steps,
     seen: new SeenEvents(),
   };
   const sweep = () => sweepIssueStatus(deps, { from: FROM, to: TO });
@@ -186,6 +222,13 @@ describe('sweepIssueStatus', () => {
     assert.deepEqual(github.calls.set, ['123 option-3']);
   });
 
+  test('does not search for pull requests when the steps have no pull request statuses', async () => {
+    const github = setup({ steps: { stages: STEPS.stages } });
+
+    assert.deepEqual(await github.sweep(), ['Moved opencrvs/opencrvs-core#123 from "Ready to build" to "In Development"']);
+    assert.deepEqual(github.calls.since, []);
+  });
+
   test('tries a step again after GitHub fails', async () => {
     const github = setup({ failSet: 1 });
 
@@ -238,16 +281,31 @@ test('parseProjectRef reads <organization>/<number>', () => {
   assert.equal(parseProjectRef(''), undefined);
   assert.throws(() => parseProjectRef('opencrvs'), /incorrect value/);
   assert.throws(() => parseProjectRef('https://github.com/orgs/opencrvs/projects/4'), /incorrect value/);
+  assert.throws(() => parseProjectRef('opencrvs', 'FACTORY_HOTFIX_SECURITY_PROJECT'), /^Error: FACTORY_HOTFIX_SECURITY_PROJECT has an incorrect value/);
 });
 
 test('the integration runs one worker when Factory gives it the cards', () => {
-  const integration = new IssueStatusIntegration({ github: {} as never, statuses: STATUSES, buildStage: 'execute' });
+  const integration = new IssueStatusIntegration({ github: {} as never, steps: STEPS });
   const keptCards = { projects: async () => [], cards: async () => [] };
 
+  assert.equal(integration.id, 'issue-status');
   assert.deepEqual(
     integration.workers({ runtime: { keptCards } } as never).map(worker => worker.name),
     ['issue-status'],
   );
   assert.deepEqual(integration.workers({} as never), []);
-  assert.deepEqual(integration.diagnostics(), { configured: true, buildStage: 'execute', statuses: STATUSES });
+  assert.deepEqual(integration.diagnostics(), { configured: true, stages: STEPS.stages, pullRequests: STEPS.pullRequests, board: null, repositories: null });
+});
+
+test('a second integration has its own name, for its id and its worker', () => {
+  const steps: StatusSteps = { stages: { disclose: 'Disclosed' }, board: 'hotfix', repositories: ['opencrvs/security'] };
+  const integration = new IssueStatusIntegration({ github: {} as never, steps, name: 'security-issue-status' });
+  const keptCards = { projects: async () => [], cards: async () => [] };
+
+  assert.equal(integration.id, 'security-issue-status');
+  assert.deepEqual(
+    integration.workers({ runtime: { keptCards } } as never).map(worker => worker.name),
+    ['security-issue-status'],
+  );
+  assert.deepEqual(integration.diagnostics(), { configured: true, stages: steps.stages, pullRequests: null, board: 'hotfix', repositories: ['opencrvs/security'] });
 });

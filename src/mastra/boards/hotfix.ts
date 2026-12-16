@@ -12,6 +12,7 @@ export const HOTFIX_BOARD_KEY = 'hotfix';
 export const HOTFIX_PHASES = {
   intake: 'intake',
   check: 'check',
+  planning: 'planning',
   build: 'execute',
   review: 'pr-review',
   forwardMerge: 'forward-merge',

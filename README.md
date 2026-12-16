@@ -108,6 +108,7 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 | `FACTORY_HOTFIX_SECURITY_REPOSITORY` | `opencrvs/security` | The private repository of the security issues. |
 | `FACTORY_HOTFIX_EMBARGO_REPOSITORY` | `opencrvs/opencrvs-embargo` | The private copy of the repository of the release lines. |
 | `FACTORY_HOTFIX_PATCH_REPOSITORIES` | `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland` | Public repositories with no private copy. An empty value means none. |
+| `FACTORY_HOTFIX_SECURITY_PROJECT` | `opencrvs/17` | The organization project of the security issues. A worker sets their Status as their cards move. `off` turns it off. See [The Status on the Security project](#the-status-on-the-security-project). |
 
 ### The hotfix board
 
@@ -135,19 +136,32 @@ A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet.
    The pull request is private, so it can describe the vulnerability and give the proof. The commit messages and the `CHANGELOG.md` entry cannot, because they become public at the disclosure.
 
    A change to a public repository that has no private copy (`FACTORY_HOTFIX_PATCH_REPOSITORIES`) stays on the security issue as a patch (`hotfix_save_patch`).
-4. **Review** and **Forward merge** work as for a public hotfix, but in the embargo repository. Forward merge also does the extra work that the plan gives a target, for example a codemod on `develop`.
+4. Factory gives each embargo pull request a card of its own on the Main board, because the pull request is not in the repository of the issue. So the security card does not go to **Review**: it stays in **Building** until a person merges the original pull request, and only people review it. The events of the pull request still reach the security card, because the session of the card opened it. **Forward merge** works as for a public hotfix, but in the embargo repository. It also does the extra work that the plan gives a target, for example a codemod on `develop`.
 5. When people merged every pull request in the embargo repository, the card goes to **Waiting for disclosure**.
 6. When people are ready to release, a person moves the card to **Disclose**. The factory records the disclosure on the security issue and opens the public pull requests: in opencrvs-core from `security/<issue>-<base without dots>` (for example `security/137-20x`), with the merged commits of the embargo repository, and in the patch repositories from the saved patches. The public pull requests do not describe the vulnerability.
 7. The card waits in **Waiting for merges**, and goes to **Done** when people merged every public pull request. Then release the lines, and publish the security advisory. The factory never publishes an advisory.
 
 Before you use the security mode:
 
-- Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not attach the embargo pull requests to the card or send their events. Link the patch repositories too, so that the board sees the merges of their public pull requests. Otherwise move the card to Done yourself.
+- Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not send the events of the embargo pull requests to the card. Link the patch repositories too, so that the board sees the merges of their public pull requests. Otherwise move the card to Done yourself.
 - Make the labels `hotfix:<line>` in `opencrvs/security`.
 - The GitHub App must be able to push, also with force, to the release branches and `develop` of the embargo repository.
 - Turn off `forward-merge-release-lines.yml` in the embargo repository (or all its workflows, see opencrvs-core#14574). Otherwise each push to a release branch there opens a forward-merge pull request such as opencrvs-embargo#60.
 
 When the factory cannot read the security repository, or the embargo repository does not have a line branch, it logs an error at start and turns only the security mode off.
+
+##### The Status on the Security project
+
+In the security mode, a worker (`issue-status.ts`, configured in `hotfix/project-status.ts`) sets the Status field of a security issue on the Security project (`FACTORY_HOTFIX_SECURITY_PROJECT`) when its card enters a stage:
+
+| The card enters | Status |
+| --- | --- |
+| Planning or Building | In development |
+| Waiting for disclosure | Waiting for disclosure |
+| Disclose | Disclosed |
+| Done | Waiting for release |
+
+The worker looks every 2 minutes, and acts only on the moves since its last look. It moves an issue only forward in the order of the options, so it does not change a status that comes later, such as Released. People set the other statuses (Advisory drafted, Waiting for advisory, Released): the factory does not know when a release goes out or when an advisory is published. A move before the worker started does not change the status: set the status of such an issue by hand.
 
 Before you turn the board on:
 
