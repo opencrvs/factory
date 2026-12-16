@@ -102,6 +102,19 @@ cd core
 for dir in packages/*; do
   case " $E2E_CORE_FOLDERS " in *" $dir "*) ;; *) rm -rf "$dir" ;; esac
 done
+# Use the Node.js of .nvmrc, as the CI job does. The image has another
+# version, and node-fetch 2 of the tests fails on Node.js 24 with
+# "Premature close" when the E2E environment sends a gzip response.
+NODE_VERSION="$(tr -d 'v \n' < .nvmrc)"
+case "$(uname -m)" in x86_64) NODE_ARCH=x64 ;; aarch64) NODE_ARCH=arm64 ;; *) echo "Unknown machine $(uname -m)"; exit 1 ;; esac
+NODE_DIST="node-v$NODE_VERSION-linux-$NODE_ARCH"
+echo "Use Node.js $NODE_VERSION from .nvmrc"
+node -e 'const [version, file] = process.argv.slice(1); const base = "https://nodejs.org/dist/v" + version + "/"; Promise.all(["SHASUMS256.txt", file].map(name => fetch(base + name).then(r => { if (!r.ok) throw new Error(name + ": HTTP " + r.status); return r.arrayBuffer(); }).then(b => require("fs").writeFileSync("/work/" + name, Buffer.from(b)))))' "$NODE_VERSION" "$NODE_DIST.tar.gz"
+(cd /work && grep " $NODE_DIST.tar.gz\$" SHASUMS256.txt | sha256sum -c -)
+mkdir -p /work/node
+tar -xzf "/work/$NODE_DIST.tar.gz" -C /work/node --strip-components=1 --no-same-owner
+export PATH="/work/node/bin:$PATH"
+node --version
 PNPM="$(node -p 'require("./package.json").packageManager')"
 echo "Install with $PNPM"
 npx --yes "$PNPM" install --frozen-lockfile

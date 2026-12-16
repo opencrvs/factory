@@ -128,6 +128,9 @@ describe('the test job', () => {
   test('the script runs the test with no retries, from the folders that the CI job uses', () => {
     assert.match(TEST_SCRIPT, /npx playwright test "\$E2E_FILE" --grep "\$E2E_GREP" --repeat-each="\$E2E_REPEAT_EACH" --retries=0/);
     assert.match(TEST_SCRIPT, /install --frozen-lockfile/);
+    // The Node.js of .nvmrc, checked against SHASUMS256.txt, before the install.
+    assert.ok(TEST_SCRIPT.indexOf('.nvmrc') < TEST_SCRIPT.indexOf('install --frozen-lockfile'));
+    assert.match(TEST_SCRIPT, /sha256sum -c -/);
     assert.match(TEST_SCRIPT, /--dir packages\/toolkit build:all/);
   });
 
