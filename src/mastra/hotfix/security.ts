@@ -209,11 +209,17 @@ export interface UndisclosedFix {
   head: string;
 }
 
-/** Whether the embargo branch of a line has the head of the same branch in the repository of the release lines. */
+/**
+ * Whether the embargo branch of a line has the head of the same branch in the
+ * repository of the release lines, and the command that brings it there:
+ * `sync-needed` replaces the embargo branch with the public one, and
+ * `merge-needed` merges the public branch into it, because the embargo branch
+ * has fixes that are not public yet.
+ */
 export type LineSync =
   | { status: 'up-to-date'; base: string; embargoHead: string }
   | { status: 'sync-needed'; base: string; coreHead: string; embargoHead: string; command: string; message: string }
-  | { status: 'blocked'; base: string; undisclosed: UndisclosedFix[]; message: string }
+  | { status: 'merge-needed'; base: string; coreHead: string; embargoHead: string; undisclosed: UndisclosedFix[]; command: string; message: string }
   | { status: 'failed'; base: string; message: string };
 
 /**
@@ -227,6 +233,29 @@ export function syncCommand(core: RepositoryRef, base: string, embargoHead: stri
   return [
     `git fetch https://github.com/${repositoryName(core)}.git +refs/heads/${base}:refs/remotes/core/${base}`,
     `git push --force-with-lease=refs/heads/${base}:${embargoHead} origin refs/remotes/core/${base}:refs/heads/${base}`,
+  ].join(' && ');
+}
+
+/**
+ * The command that brings the head of `base` in the repository of the
+ * release lines into the embargo branch `base`, and keeps the fixes on it
+ * that are not public yet. Run it in the checkout of the embargo repository,
+ * with no local changes. It merges the public branch into the embargo head
+ * that the check read, and pushes the merge commit without force: GitHub
+ * refuses the push when the branch moved since the check. When the merge has
+ * conflicts, the command stops before the push.
+ *
+ * The merge commit is never disclosed: the disclosure cherry-picks only the
+ * commits of the merged pull requests of the embargo repository.
+ */
+export function mergeCommand(core: RepositoryRef, base: string, embargoHead: string): string {
+  const coreName = repositoryName(core);
+  return [
+    `git fetch https://github.com/${coreName}.git +refs/heads/${base}:refs/remotes/core/${base}`,
+    `git fetch origin +refs/heads/${base}:refs/remotes/origin/${base}`,
+    `git checkout --detach ${embargoHead}`,
+    `git merge --no-ff --no-edit -m "Merge ${base} of ${coreName}" refs/remotes/core/${base}`,
+    `git push origin HEAD:refs/heads/${base}`,
   ].join(' && ');
 }
 
@@ -251,9 +280,10 @@ export async function undisclosedFixes(core: Pick<HotfixGithub, 'pullRequestsFro
 /**
  * Checks that the embargo branch `base` has the head of `base` in the
  * repository of the release lines. When it does not, returns the command
- * that replaces the embargo branch with the public one. It refuses when the
- * embargo branch has a fix of the factory that is not public yet, because the
- * replacement would remove it.
+ * that replaces the embargo branch with the public one. When the embargo
+ * branch has a fix of the factory that is not public yet, the replacement
+ * would remove it, so the command merges the public branch into the embargo
+ * branch instead.
  */
 export async function embargoLineSync(
   config: HotfixConfig,
@@ -281,13 +311,18 @@ export async function embargoLineSync(
   if (undisclosed.length > 0) {
     const fixes = undisclosed.map(fix => `#${fix.number} (${repositoryName(sites.config.issues)}#${fix.issue})`).join(', ');
     return {
-      status: 'blocked',
+      status: 'merge-needed',
       base,
+      coreHead,
+      embargoHead,
       undisclosed,
+      command: mergeCommand(config.repository, base, embargoHead),
       message: [
-        `${base} in ${embargoName} does not have the head of ${base} in ${coreName}, but it has fixes that are not public yet: ${fixes}.`,
-        `Replacing the branch with ${base} of ${coreName} would remove them, so the factory does not do it. Report the outcome to a person.`,
-        `A person waits until those fixes are disclosed, or updates ${base} in ${embargoName} by hand.`,
+        `${base} in ${embargoName} does not have the head of ${base} in ${coreName} (${coreHead.slice(0, 8)}), and it has fixes that are not public yet: ${fixes}.`,
+        `Replacing the branch would remove them, so merge ${base} of ${coreName} into it instead.`,
+        `In the checkout of ${embargoName}, with no local changes, run the command. It merges the public branch into the head that the check read, and pushes the merge commit without force: GitHub refuses the push when the branch moved since the check.`,
+        'The merge only joins commits that people already merged. If it stops with conflicts, run `git merge --abort`, push nothing, and report the outcome to a person: do not resolve the conflicts. If the push fails, report the outcome to a person.',
+        'Then call hotfix_prepare_branch again.',
       ].join(' '),
     };
   }

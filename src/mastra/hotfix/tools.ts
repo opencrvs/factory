@@ -136,7 +136,8 @@ export function nextSteps(status: HotfixStatus): string[] {
  * security issue. First the embargo branch of the line must have the head of
  * the same branch in the repository of the release lines. When it does not,
  * the tool returns the command that replaces the embargo branch with the
- * public one, or refuses when that would remove a fix that is not public yet.
+ * public one. When the embargo branch has a fix that is not public yet, the
+ * command merges the public branch into it instead, so that the fix stays.
  */
 export async function prepareBranchTool(
   options: HotfixToolsOptions,
@@ -160,7 +161,7 @@ export async function prepareBranchTool(
   let sync: LineSync | undefined;
   if (security && options.security) {
     sync = await embargoLineSync(options.config, options.github, options.security, entry.base);
-    if (sync.status !== 'up-to-date') return { ok: false, message: sync.message, ...where, sync, ...(sync.status === 'sync-needed' ? { next: sync.command } : {}) };
+    if (sync.status !== 'up-to-date') return { ok: false, message: sync.message, ...where, sync, ...('command' in sync ? { next: sync.command } : {}) };
   }
   const code = security && options.security ? options.security.embargo : options.github;
   const issueRepository = security && options.security ? options.security.config.issues : options.config.repository;

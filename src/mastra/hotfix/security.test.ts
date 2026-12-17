@@ -10,6 +10,7 @@ import {
   readSecurityStatus,
   savedPatches,
   securityStage,
+  mergeCommand,
   syncCommand,
   type SavedPatch,
 } from './security.ts';
@@ -164,7 +165,7 @@ describe('embargoLineSync', () => {
     );
   });
 
-  test('refuses while the embargo branch has a fix of the factory that is not public yet, and ignores the pull requests of people', async () => {
+  test('merges the public branch into an embargo branch that has a fix of the factory that is not public yet, and ignores the pull requests of people', async () => {
     const core = new FakeCore();
     const { sites, embargo } = fakeSecurity();
     embargo.branches.set('release/2.1.x', 'old-21x');
@@ -176,10 +177,30 @@ describe('embargoLineSync', () => {
     );
     embargo.personPulls.add(4);
     const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x');
-    assert.ok(sync.status === 'blocked');
+    assert.ok(sync.status === 'merge-needed');
     assert.deepEqual(sync.undisclosed, [{ number: 3, issue: 120, head: 'hotfix/120-into-21x' }]);
+    assert.equal(sync.embargoHead, 'old-21x');
+    assert.equal(sync.command, mergeCommand(CONFIG.repository, 'release/2.1.x', 'old-21x'));
+    assert.match(sync.message, /#3 \(opencrvs\/security#120\)/);
+    assert.match(sync.message, /git merge --abort/);
+    // When the public pull request of that fix is merged, the factory replaces the line again.
     core.pulls.push(pull({ number: 50, base: 'release/2.1.x', head: 'security/120-21x', state: 'merged' }));
     assert.equal((await embargoLineSync(CONFIG, core, sites, 'release/2.1.x')).status, 'sync-needed');
+  });
+
+  test('the merge command merges the public branch into the head that the check read, and pushes without force', () => {
+    const command = mergeCommand(CONFIG.repository, 'release/2.0.x', 'emb-20x');
+    assert.equal(
+      command,
+      [
+        'git fetch https://github.com/opencrvs/opencrvs-core.git +refs/heads/release/2.0.x:refs/remotes/core/release/2.0.x',
+        'git fetch origin +refs/heads/release/2.0.x:refs/remotes/origin/release/2.0.x',
+        'git checkout --detach emb-20x',
+        'git merge --no-ff --no-edit -m "Merge release/2.0.x of opencrvs/opencrvs-core" refs/remotes/core/release/2.0.x',
+        'git push origin HEAD:refs/heads/release/2.0.x',
+      ].join(' && '),
+    );
+    assert.doesNotMatch(command, /--force|\+HEAD|\s-f\b/);
   });
 
   test('fails when a branch cannot be read', async () => {

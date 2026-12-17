@@ -224,16 +224,29 @@ describe('the security mode', () => {
     assert.match(second.message, /Never push this fix to opencrvs\/opencrvs-core/);
   });
 
-  test('does not replace an embargo line that has a fix of the factory that is not public yet', async () => {
+  test('merges the public line into an embargo line that has a fix of the factory that is not public yet, and keeps that fix', async () => {
     const { options, github, embargo } = securitySetup();
     embargo.branches.set('release/2.0.x', 'old-20x');
     embargo.pulls.push(pull({ number: 3, base: 'release/2.0.x', head: 'hotfix/120-20x', state: 'merged', mergeCommitSha: 'm' }));
-    const blocked = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
-    assert.equal(blocked.ok, false);
-    assert.equal(blocked.sync?.status, 'blocked');
-    assert.equal(blocked.next, undefined);
-    assert.match(blocked.message, /#3 \(opencrvs\/security#120\)/);
-    // When the public pull request of that fix is merged, the factory can replace the line.
+    const first = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.equal(first.ok, false);
+    assert.equal(first.sync?.status, 'merge-needed');
+    assert.match(first.message, /#3 \(opencrvs\/security#120\)/);
+    assert.match(first.next!, /git checkout --detach old-20x && git merge --no-ff --no-edit -m "Merge release\/2.0.x of opencrvs\/opencrvs-core" refs\/remotes\/core\/release\/2.0.x/);
+    assert.match(first.next!, /git push origin HEAD:refs\/heads\/release\/2.0.x$/);
+    assert.doesNotMatch(first.next!, /--force/);
+    assert.deepEqual(embargo.calls, []);
+    // The agent ran the command: the embargo line now has the head of the public line and its own fix.
+    embargo.branches.set('release/2.0.x', 'merge-20x');
+    embargo.extraCommits.add('sha-20x');
+    embargo.contains.set('merge-20x', new Set(['sha-20x', 'old-20x']));
+    const second = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.equal(second.ok, true);
+    assert.equal(second.sync?.status, 'up-to-date');
+    assert.deepEqual(second.result, { status: 'created', sha: 'merge-20x' });
+    assert.deepEqual(embargo.calls, ['linked branch hotfix/137-20x from release/2.0.x for opencrvs/security#137']);
+    // When the public pull request of that fix is merged, the factory replaces the line again.
+    embargo.branches.set('release/2.0.x', 'old-20x');
     github.pulls.push(pull({ number: 90, base: 'release/2.0.x', head: 'security/120-20x', state: 'merged' }));
     const free = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
     assert.equal(free.sync?.status, 'sync-needed');
