@@ -11,6 +11,7 @@ import {
   createHotfixTools,
   discloseTool,
   lineOfReleaseCard,
+  neutralCommitCommand,
   nextSteps,
   prepareBranchTool,
   releaseNotesTool,
@@ -305,8 +306,14 @@ describe('the security mode', () => {
     assert.match(original!.next, /git fetch https:\/\/github.com\/opencrvs\/opencrvs-embargo.git m20 /);
     assert.match(original!.next, /git cherry-pick m20/);
     assert.match(original!.next, /gh pr create --repo opencrvs\/opencrvs-core --base release\/2.0.x --head security\/137-20x/);
+    // The public branch gets one commit with a neutral message, with no text of the embargo repository.
+    assert.ok(original!.next.includes(neutralCommitCommand('release/2.0.x', 'Security fix for 2.0.x')));
+    assert.ok(original!.next.indexOf('git reset --soft') < original!.next.indexOf('gh pr create'));
     assert.match(develop!.next, /git cherry-pick -m 1 mdev/);
+    // A merge commit has the author of the person who merged. The commit takes the author of the head of the pull request.
+    assert.ok(develop!.next.includes(neutralCommitCommand('develop', 'Security fix for develop', 'mdev^2')));
     assert.equal(countryconfig!.patchText, PATCH);
+    assert.ok(countryconfig!.next.includes(neutralCommitCommand('release/2.0.x', countryconfig!.title)));
     // A second run records the disclosure no second time.
     const again = await discloseTool(options, securityCard('disclose'), { issue: 137 });
     assert.equal(again.ok, true);

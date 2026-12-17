@@ -253,11 +253,26 @@ export interface DisclosureStep extends DisclosureTarget {
   next: string;
 }
 
+/**
+ * The command that makes the commits on the branch of a public pull request
+ * of a disclosure into one commit, with the neutral title as its message.
+ * Then the public history has no text of the embargo repository: no pull
+ * request title, commit message, branch name or pull request number. The diff
+ * does not change. The commit keeps the author of `authorRef`: the head of
+ * the embargo pull request for a merge commit, otherwise `ORIG_HEAD`, the
+ * last commit before the reset.
+ */
+export function neutralCommitCommand(base: string, title: string, authorRef = 'ORIG_HEAD'): string {
+  return `git reset --soft refs/remotes/origin/${base} && git commit --author="$(git log -1 --format='%an <%ae>' '${authorRef}')" -m "${title}"`;
+}
+
 async function disclosureStep(sites: SecuritySites, status: HotfixStatus, target: DisclosureTarget, patches: readonly SavedPatch[]): Promise<DisclosureStep> {
   const title = `Security fix for ${target.target}`;
   const pull = target.pullRequest;
   const open = `gh pr create --repo ${target.repository} --base ${target.base} --head ${target.head} --title "${title}"`;
   const checkout = `git fetch origin +refs/heads/${target.base}:refs/remotes/origin/${target.base} && git checkout -B ${target.head} refs/remotes/origin/${target.base}`;
+  const neutral = (authorRef?: string) =>
+    `Then make one commit with a neutral message, also after you resolved conflicts: \`${neutralCommitCommand(target.base, title, authorRef)}\`. It does not change the diff.`;
   if (pull?.state === 'merged') return { ...target, title, next: `#${pull.number} is merged. Nothing to do.` };
   if (pull?.state === 'open') return { ...target, title, next: `#${pull.number} is open. Update ${target.head} only if it does not have the fix yet. Do not open a second pull request.` };
   if (pull?.state === 'closed') return { ...target, title, next: `#${pull.number} was closed without a merge. Do not open it again: report the outcome to a person.` };
@@ -267,7 +282,11 @@ async function disclosureStep(sites: SecuritySites, status: HotfixStatus, target
       ...target,
       title,
       patchText: saved?.patch,
-      next: `In a checkout of ${target.repository}: \`${checkout}\`, write patchText to a file, run \`git am <file>\`, push ${target.head} to origin and run \`${open}\`.`,
+      next: [
+        `In a checkout of ${target.repository}: \`${checkout}\`, write patchText to a file outside the checkout and run \`git am <file>\`.`,
+        neutral(),
+        `Push ${target.head} to origin and run \`${open}\`.`,
+      ].join(' '),
     };
   }
   const embargoTarget = [status.original, ...status.forward].find(entry => entry.target === target.target);
@@ -282,7 +301,10 @@ async function disclosureStep(sites: SecuritySites, status: HotfixStatus, target
     cherryPick,
     next: [
       `In the checkout of ${target.repository}: \`git fetch https://github.com/${embargo}.git ${commits} && ${checkout} && git cherry-pick ${cherryPick.mainline ? '-m 1 ' : ''}${commits}\`.`,
-      `Resolve conflicts as in Forward merge, push ${target.head} to origin and run \`${open}\`.`,
+      'Resolve conflicts as in Forward merge, and run `git cherry-pick --continue`.',
+      // A merge commit has the author of the person who merged. The head of the pull request has the author of the fix.
+      neutral(cherryPick.mainline ? `${cherryPick.commits[0]}^2` : undefined),
+      `Push ${target.head} to origin and run \`${open}\`.`,
     ].join(' '),
   };
 }

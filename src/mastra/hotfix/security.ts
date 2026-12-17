@@ -245,8 +245,8 @@ export function syncCommand(core: RepositoryRef, base: string, embargoHead: stri
  * refuses the push when the branch moved since the check. When the merge has
  * conflicts, the command stops before the push.
  *
- * The merge commit is never disclosed: the disclosure cherry-picks only the
- * commits of the merged pull requests of the embargo repository.
+ * The merge commit is never disclosed: the disclosure takes only the changes
+ * of the merged pull requests of the embargo repository, as one new commit.
  */
 export function mergeCommand(core: RepositoryRef, base: string, embargoHead: string): string {
   const coreName = repositoryName(core);
