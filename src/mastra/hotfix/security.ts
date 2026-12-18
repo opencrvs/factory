@@ -9,7 +9,9 @@
  * repository are copies of the same branches in opencrvs-core. Before the
  * factory makes a branch, it replaces the embargo branch with the public one
  * when the embargo branch does not have its head, unless the embargo branch
- * has a fix that is not public yet.
+ * has a fix that is not public yet. Then it merges the public branch into the
+ * embargo branch. When that merge has conflicts, the agent resolves them in a
+ * sync pull request (`sync/<issue>-...`), which a person reviews and merges.
  *
  * A change to a public repository that has no private copy, such as
  * opencrvs-countryconfig, stays on the security issue as a patch.
@@ -78,11 +80,36 @@ export function checkSecurityIssue(config: HotfixConfig, security: SecurityConfi
   return { ...check, security: true, embargo: true, codeRepository: repositoryName(security.embargo) };
 }
 
+/** A base branch in a branch name: `release/2.0.x` → `20x`, `develop` → `develop`. */
+function baseName(base: string): string {
+  const line = /^release\/(\d+\.\d+\.x)$/.exec(base)?.[1];
+  return (line ?? base).replace(/[^A-Za-z0-9.-]+/g, '-').replaceAll('.', '');
+}
+
 /** The branch of a public pull request of the disclosure: `security/137-20x`, `security/137-develop`. */
 export function disclosureBranch(issue: number, base: string): string {
-  const line = /^release\/(\d+\.\d+\.x)$/.exec(base)?.[1];
-  const name = (line ?? base).replace(/[^A-Za-z0-9.-]+/g, '-').replaceAll('.', '');
-  return `security/${issue}-${name}`;
+  return `security/${issue}-${baseName(base)}`;
+}
+
+/**
+ * The branch of a sync pull request: `sync/24-develop-81456526`. When the
+ * merge of the public branch into an embargo branch has conflicts, the agent
+ * resolves them, and pushes the merge to this branch instead of the embargo
+ * branch. A person reviews and merges its pull request. The name has the
+ * issue of the card, so that the GitHub rules find the card, and the public
+ * head, so that each sync has a new branch. It does not start with
+ * `hotfix/`: a sync is not a fix (see `undisclosedFixes()`).
+ */
+export function syncBranch(issue: number, base: string, coreHead: string): string {
+  return `sync/${issue}-${baseName(base)}-${coreHead.slice(0, 8)}`;
+}
+
+const SYNC_BRANCH = /^sync\/(\d+)-/;
+
+/** The issue of a sync branch, or null when the branch is not a sync branch. */
+export function syncIssue(head: string): number | null {
+  const issue = SYNC_BRANCH.exec(head)?.[1];
+  return issue ? Number(issue) : null;
 }
 
 /** The marker of the comment that records that a person started the disclosure. */
@@ -214,12 +241,15 @@ export interface UndisclosedFix {
  * repository of the release lines, and the command that brings it there:
  * `sync-needed` replaces the embargo branch with the public one, and
  * `merge-needed` merges the public branch into it, because the embargo branch
- * has fixes that are not public yet.
+ * has fixes that are not public yet. When that merge has conflicts, the agent
+ * resolves them on `syncBranch` and opens a pull request into the embargo
+ * branch. `sync-pull-request` waits for such a pull request.
  */
 export type LineSync =
   | { status: 'up-to-date'; base: string; embargoHead: string }
   | { status: 'sync-needed'; base: string; coreHead: string; embargoHead: string; command: string; message: string }
-  | { status: 'merge-needed'; base: string; coreHead: string; embargoHead: string; undisclosed: UndisclosedFix[]; command: string; message: string }
+  | { status: 'merge-needed'; base: string; coreHead: string; embargoHead: string; undisclosed: UndisclosedFix[]; command: string; syncBranch: string; message: string }
+  | { status: 'sync-pull-request'; base: string; pullRequest: { number: number; url: string; head: string }; message: string }
   | { status: 'failed'; base: string; message: string };
 
 /**
@@ -247,6 +277,7 @@ export function syncCommand(core: RepositoryRef, base: string, embargoHead: stri
  *
  * The merge commit is never disclosed: the disclosure takes only the changes
  * of the merged pull requests of the embargo repository, as one new commit.
+ * The same is true for the merge of a sync pull request.
  */
 export function mergeCommand(core: RepositoryRef, base: string, embargoHead: string): string {
   const coreName = repositoryName(core);
@@ -279,17 +310,24 @@ export async function undisclosedFixes(core: Pick<HotfixGithub, 'pullRequestsFro
 
 /**
  * Checks that the embargo branch `base` has the head of `base` in the
- * repository of the release lines. When it does not, returns the command
- * that replaces the embargo branch with the public one. When the embargo
- * branch has a fix of the factory that is not public yet, the replacement
- * would remove it, so the command merges the public branch into the embargo
- * branch instead.
+ * repository of the release lines, before the factory makes a branch for
+ * `issue`. When it does not, returns the command that replaces the embargo
+ * branch with the public one. When the embargo branch has a fix of the
+ * factory that is not public yet, the replacement would remove it, so the
+ * command merges the public branch into the embargo branch instead.
+ *
+ * When that merge has conflicts, the agent does not push it to `base`. It
+ * resolves the conflicts, pushes the merge to the sync branch of the issue
+ * and opens a pull request into `base`, so that a person reviews the
+ * resolution. While a sync pull request into `base` is open, the factory
+ * makes no branch from `base`.
  */
 export async function embargoLineSync(
   config: HotfixConfig,
   core: Pick<HotfixGithub, 'branchHead' | 'pullRequestsFrom'>,
   sites: Pick<SecuritySites, 'config' | 'embargo'>,
   base: string,
+  issue: number,
 ): Promise<LineSync> {
   const embargoName = repositoryName(sites.config.embargo);
   const coreName = repositoryName(config.repository);
@@ -309,6 +347,41 @@ export async function embargoLineSync(
   if (relation === 'identical' || relation === 'ahead') return { status: 'up-to-date', base, embargoHead };
   const undisclosed = await undisclosedFixes(core, sites.embargo, base);
   if (undisclosed.length > 0) {
+    const open = (await sites.embargo.openPullRequestsInto(base)).find(pull => syncIssue(pull.head) !== null);
+    if (open) {
+      const owner = syncIssue(open.head);
+      const after =
+        owner === issue
+          ? 'When a person merges it, the card goes back on its own.'
+          : `It is the sync pull request of ${repositoryName(sites.config.issues)}#${owner}. When a person merges it, a person moves this card back.`;
+      return {
+        status: 'sync-pull-request',
+        base,
+        pullRequest: open,
+        message: [
+          `The sync pull request #${open.number} (${open.url}) brings ${base} of ${coreName} into ${base} of ${embargoName}. A person must review and merge it first.`,
+          `Do not merge, make no branch for this target, and open no second sync pull request. Report the outcome that goes to a person, with the link of #${open.number}.`,
+          after,
+        ].join(' '),
+      };
+    }
+    const branch = syncBranch(issue, base, coreHead);
+    const own = (await sites.embargo.pullRequestsFrom(branch)).find(pull => pull.base === base);
+    if (own?.state === 'closed') {
+      return {
+        status: 'sync-pull-request',
+        base,
+        pullRequest: own,
+        message: `A person closed the sync pull request #${own.number} (${own.url}) without a merge. Do not open it again. Report the outcome that goes to a person: a person brings ${base} of ${coreName} into ${base} of ${embargoName}.`,
+      };
+    }
+    if (own?.state === 'merged') {
+      return {
+        status: 'failed',
+        base,
+        message: `The sync pull request #${own.number} (${own.url}) is merged, but ${base} in ${embargoName} still does not have ${coreHead.slice(0, 8)} of ${coreName}: it was merged with a squash or a rebase, not with a merge commit. Report the outcome to a person: a person merges ${base} of ${coreName} into ${base} of ${embargoName} with a merge commit.`,
+      };
+    }
     const fixes = undisclosed.map(fix => `#${fix.number} (${repositoryName(sites.config.issues)}#${fix.issue})`).join(', ');
     return {
       status: 'merge-needed',
@@ -317,12 +390,15 @@ export async function embargoLineSync(
       embargoHead,
       undisclosed,
       command: mergeCommand(config.repository, base, embargoHead),
+      syncBranch: branch,
       message: [
         `${base} in ${embargoName} does not have the head of ${base} in ${coreName} (${coreHead.slice(0, 8)}), and it has fixes that are not public yet: ${fixes}.`,
         `Replacing the branch would remove them, so merge ${base} of ${coreName} into it instead.`,
         `In the checkout of ${embargoName}, with no local changes, run the command. It merges the public branch into the head that the check read, and pushes the merge commit without force: GitHub refuses the push when the branch moved since the check.`,
-        'The merge only joins commits that people already merged. If it stops with conflicts, run `git merge --abort`, push nothing, and report the outcome to a person: do not resolve the conflicts. If the push fails, report the outcome to a person.',
-        'Then call hotfix_prepare_branch again.',
+        'When the push succeeds, call hotfix_prepare_branch again.',
+        `If the merge stops with conflicts, never push the merge to ${base}. Resolve the conflicts: keep the changes of ${coreName}, and keep each fix that is not public yet. Then run \`git commit --no-edit\` and \`git push origin HEAD:refs/heads/${branch}\`,`,
+        `and open a pull request from ${branch} into ${base} in ${embargoName}, which a person reviews. Make no branch for this target, and report the outcome that goes to a person. When a person merges the pull request, the card goes back on its own.`,
+        'If a push fails, report the outcome to a person.',
       ].join(' '),
     };
   }

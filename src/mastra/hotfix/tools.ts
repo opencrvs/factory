@@ -138,6 +138,8 @@ export function nextSteps(status: HotfixStatus): string[] {
  * the tool returns the command that replaces the embargo branch with the
  * public one. When the embargo branch has a fix that is not public yet, the
  * command merges the public branch into it instead, so that the fix stays.
+ * When that merge has conflicts, the agent resolves them in a sync pull
+ * request, and the tool makes no branch while the sync pull request is open.
  */
 export async function prepareBranchTool(
   options: HotfixToolsOptions,
@@ -160,7 +162,7 @@ export async function prepareBranchTool(
 
   let sync: LineSync | undefined;
   if (security && options.security) {
-    sync = await embargoLineSync(options.config, options.github, options.security, entry.base);
+    sync = await embargoLineSync(options.config, options.github, options.security, entry.base, input.issue);
     if (sync.status !== 'up-to-date') return { ok: false, message: sync.message, ...where, sync, ...('command' in sync ? { next: sync.command } : {}) };
   }
   const code = security && options.security ? options.security.embargo : options.github;
@@ -395,7 +397,7 @@ export function createHotfixTools(options: HotfixToolsOptions) {
         'A pull request from a linked branch shows on the issue, also when it goes into a release line: closing keywords link a pull request only into the default branch.',
         'Call it in Building with the line of the issue (target 2.0.x makes hotfix/<issue>-20x), and in Forward merge with each forward target (2.1.x, develop). It changes nothing when the branch exists.',
         security
-          ? `For a security card, it first checks that the branch of the target in ${repositoryName(security.config.embargo)} has the head of the same branch in ${core}, and returns the command that replaces the embargo branch with the public one when it does not.`
+          ? `For a security card, it first checks that the branch of the target in ${repositoryName(security.config.embargo)} has the head of the same branch in ${core}, and returns the command that brings the head there when it does not. When that merge has conflicts, resolve them in a sync pull request (sync.syncBranch); while a sync pull request is open, the tool makes no branch.`
           : '',
       ].join(' '),
       inputSchema: issueInput.extend({ target: z.string().min(1).describe('The line of the issue for the original branch, or a forward target such as 2.1.x or develop.') }),

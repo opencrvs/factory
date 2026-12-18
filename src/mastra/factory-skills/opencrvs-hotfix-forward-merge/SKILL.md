@@ -64,10 +64,36 @@ Do the targets one at a time, in the order of `forward`.
 When `embargo` is true, the vulnerability is not public, and nothing of the fix may be public before a person moves the card to Disclose.
 
 - Do all git work in the checkout of `opencrvs-embargo` at the workspace root. There `origin` is the embargo repository.
-- `hotfix_prepare_branch` first checks that the branch of the target in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it returns `sync.status: sync-needed`, run exactly the command in `next` in the checkout of `opencrvs-embargo`: it replaces the embargo branch with the public one, with a lease. When it returns `sync.status: merge-needed`, the embargo branch has another fix that is not public yet: run exactly the command in `next`, with no local changes. It merges the public branch into the embargo branch and pushes the merge without force, so the other fix stays. If that merge stops with conflicts, run `git merge --abort`, push nothing and report `needs-person`: do not resolve them. Then call `hotfix_prepare_branch` again. If a push fails, report `needs-person`. The sync command is the only forced push that you may do, and the merge command is the only merge that you may push to a release branch or `develop`.
+- `hotfix_prepare_branch` first checks that the branch of the target in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it returns `sync.status: sync-needed`, run exactly the command in `next` in the checkout of `opencrvs-embargo`: it replaces the embargo branch with the public one, with a lease. When it returns `sync.status: merge-needed`, the embargo branch has another fix that is not public yet: run exactly the command in `next`, with no local changes. It merges the public branch into the embargo branch and pushes the merge without force, so the other fix stays. When the push succeeds, call `hotfix_prepare_branch` again. If that merge stops with conflicts, follow "Sync pull request" below, and then go on with the other targets. If a push fails, report `needs-person`. The sync command is the only forced push that you may do, and the merge command is the only merge that you may push to a release branch or `develop`.
 - Open the pull requests with `gh pr create --repo opencrvs/opencrvs-embargo`, one command for each pull request, as in step 6. Instead of `Fixes #<issue>`, write `Part of opencrvs/security#<issue>` on the first line: a closing keyword would close the security issue too early.
 - The pull requests are private: the title and the description can describe the vulnerability. Use the title `[<target>] <title of the original pull request>`. The `CHANGELOG.md` entry and the code comments cannot describe it, because the diff becomes public at the disclosure. Keep the commit messages neutral too, as a second safety. The disclosure replaces them with one neutral commit.
 - For extra work in a patch repository (such as opencrvs-countryconfig), use `hotfix_save_patch`. Never push it.
+
+## Sync pull request
+
+The merge command of `merge-needed` can stop with conflicts. Then never push the merge to the embargo branch: a person reviews the resolution first.
+
+1. Do not run `git merge --abort`. Resolve each conflict with these rules, and write down each file, what you kept and why:
+   - Keep the changes of opencrvs-core. They are public, and people merged them already.
+   - Keep each fix that is not public yet (`sync.undisclosed`). If the code of opencrvs-core changed under the fix, apply the same fix to the new code.
+   - In `package.json` files, keep the versions of opencrvs-core. In `CHANGELOG.md`, keep the entries of both sides.
+2. `git add` the files and run `git commit --no-edit`. The merge commit keeps the message of the command.
+3. Run the tests of the packages that had conflicts.
+4. Push the merge to the sync branch, never to the embargo branch: `git push origin HEAD:refs/heads/<sync.syncBranch>`.
+5. Open the pull request into the embargo branch, as a command of its own:
+   ```sh
+   gh pr create --repo opencrvs/opencrvs-embargo --base <base> --head <sync.syncBranch> --title "Merge <base> of opencrvs/opencrvs-core" --body-file <file>
+   ```
+   The description has these parts:
+   - `Part of opencrvs/security#<issue>` on the first line.
+   - What the pull request does: it brings `<base>` of opencrvs-core (`sync.coreHead`) into `<base>` of opencrvs-embargo, which has fixes that are not public yet. List the pull requests of `sync.undisclosed`.
+   - The section `## Conflicts resolved by the factory`: each file, what you kept and why, and what the reviewer must check.
+   - The resolution in a `diff` block: the output of `git show --remerge-diff --format= HEAD`. It shows only the changes of the resolution, not the whole merge.
+   - This line: "Merge this pull request with **Create a merge commit**. Do not squash or rebase it: then `<base>` does not get the head of opencrvs-core, and the hotfix cannot go on."
+   - End with `<sub>[Factory session](<url>)</sub>`, using the `Your session` URL from the `factory-work-item` signal.
+6. Make no branch for the target. Report the outcome that goes to a person (`needs-person`), with the link of the sync pull request. When a person merges it, the card comes back to this stage on its own, and the next run goes on.
+
+When `hotfix_prepare_branch` returns `sync.status: sync-pull-request`, a sync pull request into the embargo branch is open, or a person closed it. Make no branch for the target, open no second sync pull request, and report the outcome that goes to a person, with the link of the pull request.
 
 ## 3. Report the outcome
 
@@ -75,7 +101,7 @@ Call `hotfix_status` again, and report one outcome:
 
 - `done`, when every pull request is merged already (`stage` is `all-merged`).
 - `disclosure`, for a security card when every pull request in the embargo repository is merged already (`stage` is `disclosure-wait`). The card then waits for a person to start the disclosure.
-- `needs-person`, when a pull request was closed without a merge (`stage` is `closed-unmerged`), when you skipped a target and every other pull request is merged (`stage` is `confirm-skip`), or when you could not open a pull request. Say what is missing.
+- `needs-person`, when a pull request was closed without a merge (`stage` is `closed-unmerged`), when you skipped a target and every other pull request is merged (`stage` is `confirm-skip`), when a target waits for a sync pull request, or when you could not open a pull request. Say what is missing.
 - `advance`, when each target has an open or merged pull request or a skip. The card then waits in "Waiting for merges". It goes to Done when people merged every pull request, or for a security card to "Waiting for disclosure".
 
 Never report `advance` while a target has no pull request and no skip.

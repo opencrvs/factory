@@ -11,7 +11,9 @@ import {
   savedPatches,
   securityStage,
   mergeCommand,
+  syncBranch,
   syncCommand,
+  syncIssue,
   type SavedPatch,
 } from './security.ts';
 import type { DisclosureStatus } from './status.ts';
@@ -22,6 +24,16 @@ describe('disclosureBranch', () => {
     assert.equal(disclosureBranch(137, 'release/2.0.x'), 'security/137-20x');
     assert.equal(disclosureBranch(137, 'develop'), 'security/137-develop');
     assert.equal(disclosureBranch(137, 'feature/a.b'), 'security/137-feature-ab');
+  });
+});
+
+describe('syncBranch', () => {
+  test('names the sync branch after the issue, the base without dots and the public head, and reads the issue back', () => {
+    assert.equal(syncBranch(24, 'develop', '81456526a1b2c3'), 'sync/24-develop-81456526');
+    assert.equal(syncBranch(24, 'release/2.1.x', '81456526a1b2c3'), 'sync/24-21x-81456526');
+    assert.equal(syncIssue('sync/24-develop-81456526'), 24);
+    assert.equal(syncIssue('hotfix/24-into-develop'), null);
+    assert.equal(syncIssue('security/24-develop'), null);
   });
 });
 
@@ -146,14 +158,14 @@ describe('embargoLineSync', () => {
   test('is up to date when the embargo branch has the head of the line in the repository of the release lines', async () => {
     const core = new FakeCore();
     const { sites } = fakeSecurity();
-    assert.deepEqual(await embargoLineSync(CONFIG, core, sites, 'release/2.0.x'), { status: 'up-to-date', base: 'release/2.0.x', embargoHead: 'sha-20x' });
+    assert.deepEqual(await embargoLineSync(CONFIG, core, sites, 'release/2.0.x', 24), { status: 'up-to-date', base: 'release/2.0.x', embargoHead: 'sha-20x' });
   });
 
   test('gives the command that replaces the embargo branch with the public one, with a lease on the head that it read', async () => {
     const core = new FakeCore();
     const { sites, embargo } = fakeSecurity();
     embargo.branches.set('develop', 'old-develop');
-    const sync = await embargoLineSync(CONFIG, core, sites, 'develop');
+    const sync = await embargoLineSync(CONFIG, core, sites, 'develop', 24);
     assert.ok(sync.status === 'sync-needed');
     assert.equal(sync.command, syncCommand(CONFIG.repository, 'develop', 'old-develop'));
     assert.equal(
@@ -176,16 +188,57 @@ describe('embargoLineSync', () => {
       pull({ number: 6, base: 'release/2.0.x', head: 'hotfix/123-20x', state: 'merged' }),
     );
     embargo.personPulls.add(4);
-    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x');
+    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x', 24);
     assert.ok(sync.status === 'merge-needed');
     assert.deepEqual(sync.undisclosed, [{ number: 3, issue: 120, head: 'hotfix/120-into-21x' }]);
     assert.equal(sync.embargoHead, 'old-21x');
     assert.equal(sync.command, mergeCommand(CONFIG.repository, 'release/2.1.x', 'old-21x'));
     assert.match(sync.message, /#3 \(opencrvs\/security#120\)/);
-    assert.match(sync.message, /git merge --abort/);
+    // Conflicts go to a sync pull request, never straight to the embargo line.
+    assert.equal(sync.syncBranch, 'sync/24-21x-sha-21x');
+    assert.match(sync.message, /never push the merge to release\/2.1.x/);
+    assert.match(sync.message, /git push origin HEAD:refs\/heads\/sync\/24-21x-sha-21x/);
     // When the public pull request of that fix is merged, the factory replaces the line again.
     core.pulls.push(pull({ number: 50, base: 'release/2.1.x', head: 'security/120-21x', state: 'merged' }));
-    assert.equal((await embargoLineSync(CONFIG, core, sites, 'release/2.1.x')).status, 'sync-needed');
+    assert.equal((await embargoLineSync(CONFIG, core, sites, 'release/2.1.x', 24)).status, 'sync-needed');
+  });
+
+  test('waits for an open sync pull request into the line, of this card or of another card', async () => {
+    const core = new FakeCore();
+    const { sites, embargo } = fakeSecurity();
+    embargo.branches.set('develop', 'old-develop');
+    embargo.pulls.push(pull({ number: 65, base: 'develop', head: 'hotfix/137-into-develop', state: 'merged' }));
+    embargo.pulls.push(pull({ number: 70, base: 'develop', head: 'sync/24-develop-sha-deve', state: 'open' }));
+    const own = await embargoLineSync(CONFIG, core, sites, 'develop', 24);
+    assert.ok(own.status === 'sync-pull-request');
+    assert.equal(own.pullRequest.number, 70);
+    assert.match(own.message, /open no second sync pull request/);
+    assert.match(own.message, /the card goes back on its own/);
+    const other = await embargoLineSync(CONFIG, core, sites, 'develop', 142);
+    assert.ok(other.status === 'sync-pull-request');
+    assert.match(other.message, /the sync pull request of opencrvs\/security#24\. When a person merges it, a person moves this card back/);
+    // Another open pull request into the line is not a sync pull request.
+    embargo.pulls[1] = pull({ number: 70, base: 'develop', head: 'hotfix/142-into-develop', state: 'open' });
+    assert.equal((await embargoLineSync(CONFIG, core, sites, 'develop', 24)).status, 'merge-needed');
+  });
+
+  test('sends a closed sync pull request, and a sync pull request merged without a merge commit, to a person', async () => {
+    const core = new FakeCore();
+    const { sites, embargo } = fakeSecurity();
+    embargo.branches.set('develop', 'old-develop');
+    embargo.pulls.push(pull({ number: 65, base: 'develop', head: 'hotfix/137-into-develop', state: 'merged' }));
+    embargo.pulls.push(pull({ number: 70, base: 'develop', head: syncBranch(24, 'develop', 'sha-develop'), state: 'closed' }));
+    const closed = await embargoLineSync(CONFIG, core, sites, 'develop', 24);
+    assert.ok(closed.status === 'sync-pull-request');
+    assert.match(closed.message, /closed the sync pull request #70 .* Do not open it again/);
+    // A merge with a squash or a rebase does not give the line the head of the public line.
+    embargo.pulls[1] = pull({ number: 70, base: 'develop', head: syncBranch(24, 'develop', 'sha-develop'), state: 'merged' });
+    const squashed = await embargoLineSync(CONFIG, core, sites, 'develop', 24);
+    assert.equal(squashed.status, 'failed');
+    assert.match(squashed.message, /not with a merge commit/);
+    // A merged sync pull request is not a fix that is not public yet.
+    core.pulls.push(pull({ number: 50, base: 'develop', head: 'security/137-develop', state: 'merged' }));
+    assert.equal((await embargoLineSync(CONFIG, core, sites, 'develop', 24)).status, 'sync-needed');
   });
 
   test('the merge command merges the public branch into the head that the check read, and pushes without force', () => {
@@ -207,7 +260,7 @@ describe('embargoLineSync', () => {
     const core = new FakeCore();
     const { sites, embargo } = fakeSecurity();
     embargo.branches.delete('release/2.1.x');
-    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x');
+    const sync = await embargoLineSync(CONFIG, core, sites, 'release/2.1.x', 24);
     assert.equal(sync.status, 'failed');
   });
 });

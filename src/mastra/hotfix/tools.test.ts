@@ -253,6 +253,23 @@ describe('the security mode', () => {
     assert.equal(free.sync?.status, 'sync-needed');
   });
 
+  test('makes no branch while a sync pull request into the embargo line is open', async () => {
+    const { options, embargo } = securitySetup();
+    embargo.branches.set('release/2.0.x', 'old-20x');
+    embargo.pulls.push(pull({ number: 3, base: 'release/2.0.x', head: 'hotfix/120-20x', state: 'merged', mergeCommitSha: 'm' }));
+    const merge = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.ok(merge.sync?.status === 'merge-needed');
+    assert.equal(merge.sync.syncBranch, 'sync/137-20x-sha-20x');
+    // The merge had conflicts: the agent opened a sync pull request with the resolution.
+    embargo.pulls.push(pull({ number: 4, base: 'release/2.0.x', head: 'sync/137-20x-sha-20x', state: 'open' }));
+    const wait = await prepareBranchTool(options, securityCard('execute'), { issue: 137, target: '2.0.x' });
+    assert.equal(wait.ok, false);
+    assert.equal(wait.sync?.status, 'sync-pull-request');
+    assert.equal(wait.next, undefined);
+    assert.match(wait.message, /#4 .* A person must review and merge it first/);
+    assert.deepEqual(embargo.calls, []);
+  });
+
   test('keeps a patch for a public repository with no private copy on the security issue, one time', async () => {
     const { options, issues, countryconfig } = securitySetup();
     const card = securityCard('execute');

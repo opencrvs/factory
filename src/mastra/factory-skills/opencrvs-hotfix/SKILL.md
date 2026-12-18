@@ -63,11 +63,37 @@ Planning: plan the work of each target as above. Also plan each change in a publ
 
 Building:
 
-1. Call `hotfix_prepare_branch`. Before it makes the branch, it checks that the branch of the line in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it does not, it returns `sync.status: sync-needed` and a command in `next`. Run exactly that command in the checkout of `opencrvs-embargo`. The release branches and `develop` of the embargo repository are copies of the same branches in opencrvs-core, so the command replaces the embargo branch with the public one. Its lease makes GitHub refuse the push when the branch moved since the check. Then call `hotfix_prepare_branch` again. If the push fails, report the outcome that goes to a person. When the tool returns `sync.status: merge-needed`, the embargo branch has another fix that is not public yet, so a replacement would remove it. Then run exactly the command in `next`, in the checkout of `opencrvs-embargo` with no local changes: it merges the public branch into the embargo branch and pushes the merge commit without force. The merge only joins commits that people already merged. If it stops with conflicts, run `git merge --abort`, push nothing and report the outcome that goes to a person, with the files that conflict: do not resolve the conflicts. Then call `hotfix_prepare_branch` again. This sync command is the only forced push that you may do, and the merge command is the only merge that you may push to a release branch or `develop`. Never force-push in any other way.
+1. Call `hotfix_prepare_branch`. Before it makes the branch, it checks that the branch of the line in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it does not, it returns `sync.status: sync-needed` and a command in `next`. Run exactly that command in the checkout of `opencrvs-embargo`. The release branches and `develop` of the embargo repository are copies of the same branches in opencrvs-core, so the command replaces the embargo branch with the public one. Its lease makes GitHub refuse the push when the branch moved since the check. Then call `hotfix_prepare_branch` again. If the push fails, report the outcome that goes to a person. When the tool returns `sync.status: merge-needed`, the embargo branch has another fix that is not public yet, so a replacement would remove it. Then run exactly the command in `next`, in the checkout of `opencrvs-embargo` with no local changes: it merges the public branch into the embargo branch and pushes the merge commit without force. When the push succeeds, call `hotfix_prepare_branch` again. If the merge stops with conflicts, follow "Sync pull request" below. This sync command is the only forced push that you may do, and the merge command is the only merge that you may push to a release branch or `develop`. Never force-push in any other way.
 2. Build the fix as in Building above, in the checkout of `opencrvs-embargo`, and open the pull request with `gh pr create --repo opencrvs/opencrvs-embargo --base <base> --head <head>`, as a command of its own.
 3. The pull request is private, so its title and description can describe the fix and the vulnerability, and give the proof, the video and the steps to reproduce. Give it a title that says what the fix does, with the line, for example "Block internal country config routes in the client and login nginx [2.0.x]". Do not use the neutral title of a public pull request: people must tell the embargo pull requests apart. The disclosure does not copy the title, the commit messages or the branch names to the public repository. It makes one new commit there, with a neutral message. Do not put a closing keyword (`Fixes`) for the security issue in the description, because a merge into the default branch of the embargo repository would close the security issue too early. Write `Part of opencrvs/security#<issue>`. The linked branch shows the pull request on the issue.
 4. The diff becomes public at the disclosure. So the `CHANGELOG.md` entry and the code comments follow the rules of "Security issues" above: they do not describe the vulnerability or say where the problem is. Write neutral commit messages too, as a second safety, although the disclosure replaces them. When countries must change or deploy something, add one sentence to the entry that says so, without the route, the file or the input that is vulnerable. For example: "Countries must also apply the change of this release to their country configuration. The security advisory gives the details."
 5. For a change in a patch repository: use its checkout at the workspace root, or clone it there (`git clone https://github.com/<owner>/<repo>.git`). Make a local branch from `origin/<base>`, commit the change with a neutral message, and call `hotfix_save_patch` with the output of `git format-patch --stdout origin/<base>..HEAD`. Never push it. The factory keeps it on the security issue and opens its pull request at the disclosure.
+
+### Sync pull request
+
+The merge command of `merge-needed` can stop with conflicts. Then never push the merge to the embargo branch: a person reviews the resolution first.
+
+1. Do not run `git merge --abort`. Resolve each conflict with these rules, and write down each file, what you kept and why:
+   - Keep the changes of opencrvs-core. They are public, and people merged them already.
+   - Keep each fix that is not public yet (`sync.undisclosed`). If the code of opencrvs-core changed under the fix, apply the same fix to the new code.
+   - In `package.json` files, keep the versions of opencrvs-core. In `CHANGELOG.md`, keep the entries of both sides.
+2. `git add` the files and run `git commit --no-edit`. The merge commit keeps the message of the command.
+3. Run the tests of the packages that had conflicts.
+4. Push the merge to the sync branch, never to the embargo branch: `git push origin HEAD:refs/heads/<sync.syncBranch>`.
+5. Open the pull request into the embargo branch, as a command of its own:
+   ```sh
+   gh pr create --repo opencrvs/opencrvs-embargo --base <base> --head <sync.syncBranch> --title "Merge <base> of opencrvs/opencrvs-core" --body-file <file>
+   ```
+   The description has these parts:
+   - `Part of opencrvs/security#<issue>` on the first line.
+   - What the pull request does: it brings `<base>` of opencrvs-core (`sync.coreHead`) into `<base>` of opencrvs-embargo, which has fixes that are not public yet. List the pull requests of `sync.undisclosed`.
+   - The section `## Conflicts resolved by the factory`: each file, what you kept and why, and what the reviewer must check.
+   - The resolution in a `diff` block: the output of `git show --remerge-diff --format= HEAD`. It shows only the changes of the resolution, not the whole merge.
+   - This line: "Merge this pull request with **Create a merge commit**. Do not squash or rebase it: then `<base>` does not get the head of opencrvs-core, and the hotfix cannot go on."
+   - End with `<sub>[Factory session](<url>)</sub>`, using the `Your session` URL from the `factory-work-item` signal.
+6. Make no branch for the target. Report the outcome that goes to a person (`needs-person`), with the link of the sync pull request. When a person merges it, the card comes back to this stage on its own, and the next run goes on.
+
+When `hotfix_prepare_branch` returns `sync.status: sync-pull-request`, a sync pull request into the embargo branch is open, or a person closed it. Make no branch for the target, open no second sync pull request, and report the outcome that goes to a person, with the link of the pull request.
 
 ## Review
 

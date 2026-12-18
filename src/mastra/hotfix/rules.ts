@@ -28,12 +28,19 @@
  * The rule for an opened pull request attaches the pull requests of a
  * security card to the card (see `opened` below). Factory's default rule
  * still decides for all other pull requests.
+ *
+ * A security card can also have sync pull requests (`sync/<issue>-...` in the
+ * embargo repository, see `syncBranch()` in security.ts). They bring a public
+ * line into an embargo line when the merge had conflicts. The agent then
+ * reports the outcome that goes to a person. When a person merges the sync
+ * pull request, the rules move the card from Needs a person back to the stage
+ * that waited for it (`syncMove()`).
  */
 
 import { defaultGithubRules, type GithubRuleOverrides } from '@mastra/factory/integrations/github/default-rules';
 
 import type { RejectedIssue } from './issue.ts';
-import type { HotfixIssueRef } from './security.ts';
+import { syncIssue, type HotfixIssueRef } from './security.ts';
 import type { HotfixStatus } from './status.ts';
 
 type Rule = NonNullable<GithubRuleOverrides['pullRequestMerged']>;
@@ -44,7 +51,7 @@ export interface HotfixRulesOptions {
   /** The key of the hotfix board. */
   boardKey: string;
   /** The phase keys that the rules move cards to and from. */
-  phases: { forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string; disclosureWait: string; disclose: string };
+  phases: { build: string; forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string; disclosureWait: string; disclose: string };
   /** The issue of a card: in the repository of the release lines, or in the security repository. Null for every other card. */
   issueOf: (item: { url: string | null } | undefined) => HotfixIssueRef | null;
   /** Reads the hotfix of an issue on GitHub. */
@@ -122,6 +129,21 @@ export function hotfixMove(status: HotfixStatus, pull: EventPullRequest | null, 
 }
 
 /**
+ * Where a security card goes after a person merged its sync pull request
+ * `pull` into `base`. The card waits in Needs a person for it: then it goes
+ * back to Forward merge, or to Building when the original pull request is not
+ * merged yet. Null when it stays: a person moved it on already.
+ */
+export function syncMove(status: HotfixStatus, pull: EventPullRequest & { base: string }, phase: string | undefined, phases: HotfixRulesOptions['phases']): { stage: string; text: string } | null {
+  if (phase !== phases.needsPerson) return null;
+  const forward = status.original.pullRequest?.state === 'merged';
+  return {
+    stage: forward ? phases.forwardMerge : phases.build,
+    text: `The sync pull request ${pull.repository}#${pull.number} merged, so ${pull.base} in ${pull.repository} has the head of the public ${pull.base}. The factory goes on with ${forward ? 'the forward merge' : 'the original pull request'}.`,
+  };
+}
+
+/**
  * The rules for GithubIntegration. `base` holds the other rule overrides of
  * the deployment: the hotfix rules call them for the cards on other boards,
  * and Factory's default rules when they do not set the event.
@@ -130,17 +152,8 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
   type Event = 'pullRequestOpened' | 'pullRequestMerged' | 'pullRequestClosed';
   const fallback = (event: Event): Rule | null | undefined => (event in base ? base[event] : defaultGithubRules[event]);
 
-  /**
-   * The hotfix of the issue, when the pull request of the event is one of its
-   * pull requests. Null when it is not, or when GitHub cannot be read: then
-   * `effect` tells in the log what happens.
-   */
-  const hotfixOf = async (context: RuleContext, issue: HotfixIssueRef, effect: string): Promise<{ status: HotfixStatus; pull: EventPullRequest } | null> => {
-    const pullRequest = context.pullRequest;
-    if (!pullRequest) return null;
-    // A pull request that is not a branch of the issue is not a pull request of the hotfix.
-    const prefixes = [`hotfix/${issue.number}-`, ...(issue.security ? [`security/${issue.number}-`] : [])];
-    if (!prefixes.some(prefix => pullRequest.headBranch.startsWith(prefix))) return null;
+  /** Reads the hotfix of the issue. Null when it is not a correct hotfix issue, or when GitHub cannot be read: then `effect` tells in the log what happens. */
+  const read = async (issue: HotfixIssueRef, effect: string): Promise<HotfixStatus | null> => {
     let status: HotfixStatus | RejectedIssue;
     try {
       status = await options.status(issue);
@@ -148,9 +161,34 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
       console.warn(`[hotfix] Could not read the pull requests of issue #${issue.number}, so ${effect}: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
-    if (!('stage' in status)) return null;
+    return 'stage' in status ? status : null;
+  };
+
+  /**
+   * The hotfix of the issue, when the pull request of the event is one of its
+   * pull requests. Null when it is not, or when GitHub cannot be read.
+   */
+  const hotfixOf = async (context: RuleContext, issue: HotfixIssueRef, effect: string): Promise<{ status: HotfixStatus; pull: EventPullRequest } | null> => {
+    const pullRequest = context.pullRequest;
+    if (!pullRequest) return null;
+    // A pull request that is not a branch of the issue is not a pull request of the hotfix.
+    const prefixes = [`hotfix/${issue.number}-`, ...(issue.security ? [`security/${issue.number}-`] : [])];
+    if (!prefixes.some(prefix => pullRequest.headBranch.startsWith(prefix))) return null;
+    const status = await read(issue, effect);
+    if (!status) return null;
     const pull = { number: pullRequest.number, repository: context.repository.fullName, head: pullRequest.headBranch };
     return ownsPullRequest(status, pull) ? { status, pull } : null;
+  };
+
+  /** True when the pull request of the event comes from a sync branch of the security issue of the card. */
+  const isSync = (context: RuleContext, issue: HotfixIssueRef): boolean =>
+    issue.security && context.pullRequest !== undefined && syncIssue(context.pullRequest.headBranch) === issue.number;
+
+  /** The hotfix of the issue, when the pull request of the event is its sync pull request in the embargo repository. */
+  const syncOf = async (context: RuleContext, issue: HotfixIssueRef, effect: string): Promise<HotfixStatus | null> => {
+    if (!isSync(context, issue)) return null;
+    const status = await read(issue, effect);
+    return status?.embargo && sameName(status.codeRepository, context.repository.fullName) ? status : null;
   };
 
   const decide = async (event: 'pullRequestMerged' | 'pullRequestClosed', context: RuleContext): Promise<RuleDecision> => {
@@ -158,6 +196,22 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
     if (context.board !== options.boardKey || options.enabled?.() === false) return other ? other(context) : undefined;
     const issue = options.issueOf(context.item);
     if (!issue) return undefined;
+    if (isSync(context, issue)) {
+      // A sync pull request that a person closed moves nothing: the card stays with the person.
+      if (event !== 'pullRequestMerged' || !context.pullRequest) return undefined;
+      const status = await syncOf(context, issue, 'the card stays where it is');
+      if (!status) return undefined;
+      const pull = { number: context.pullRequest.number, repository: context.repository.fullName, head: context.pullRequest.headBranch, base: context.pullRequest.baseBranch };
+      const move = syncMove(status, pull, context.item?.stages[0], options.phases);
+      if (!move) return undefined;
+      return {
+        type: 'transition',
+        idempotencyKey: `${context.ingress.id}:hotfix-sync-${move.stage}`,
+        board: options.boardKey,
+        stage: move.stage,
+        message: { text: move.text },
+      };
+    }
     const hotfix = await hotfixOf(context, issue, 'the card stays where it is');
     if (!hotfix) return undefined;
     const move = hotfixMove(hotfix.status, hotfix.pull, context.item?.stages[0], options.phases);
@@ -187,17 +241,25 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
    * Review, as for a hotfix card in the repository of the release lines. A
    * forward-merge or a public pull request opens after Building, so it moves
    * nothing.
+   *
+   * A sync pull request attaches too. But it is not the fix: when the agent
+   * opens it in Building, the second evaluation must not move the card to
+   * Review. The card goes to Needs a person with the outcome of the agent.
    */
   const opened = async (context: RuleContext): Promise<RuleDecision> => {
     const other = fallback('pullRequestOpened');
-    const decision = other ? await other(context) : undefined;
-    if (context.board !== options.boardKey || options.enabled?.() === false || context.pullRequestIntake !== true) return decision;
-    if (!decision || decision.type !== 'upsertLinkedWorkItem' || decision.attachTo || decision.closesIssue) return decision;
+    const onBoard = context.board === options.boardKey && options.enabled?.() !== false;
     const item = context.item;
-    const issue = options.issueOf(item);
+    const issue = onBoard ? options.issueOf(item) : null;
+    const sync = issue !== null && isSync(context, issue);
+    if (sync && context.pullRequestIntake !== true) return undefined;
+    const decision = other ? await other(context) : undefined;
+    if (!onBoard || context.pullRequestIntake !== true) return decision;
+    if (!decision || decision.type !== 'upsertLinkedWorkItem' || decision.attachTo || decision.closesIssue) return decision;
     // Only a pull request that the factory opened. The card of the pull request of a person stays as it is.
     if (!item || !issue?.security || !context.pullRequest?.factoryAuthored) return decision;
-    if (!(await hotfixOf(context, issue, 'the pull request gets a card of its own'))) return decision;
+    const owned = sync ? await syncOf(context, issue, 'the pull request gets a card of its own') : await hotfixOf(context, issue, 'the pull request gets a card of its own');
+    if (!owned) return decision;
     return { ...decision, attachTo: { workItemId: item.id } };
   };
 

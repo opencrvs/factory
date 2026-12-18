@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES } from '../boards/hotfix.ts';
-import { hotfixGithubRules, hotfixMove, ownsPullRequest, type EventPullRequest, type HotfixRulesOptions } from './rules.ts';
+import { hotfixGithubRules, hotfixMove, ownsPullRequest, syncMove, type EventPullRequest, type HotfixRulesOptions } from './rules.ts';
 import { issueRefOf } from './security.ts';
 import type { HotfixStatus, PullState, TargetStatus } from './status.ts';
 import { CONFIG, pull, SECURITY } from './test-support.ts';
@@ -149,6 +149,24 @@ describe('hotfixMove for a security card', () => {
   });
 });
 
+describe('syncMove', () => {
+  const sync = { number: 75, repository: EMBARGO, head: 'sync/1-develop-81456526', base: 'develop' };
+
+  test('sends a card in Needs a person back to Forward merge, or to Building before the original pull request merged', () => {
+    const forward = syncMove(securityStatus([null, null], { started: false, states: [null, null, null] }, 'forward-missing'), sync, 'needs-person', PHASES);
+    assert.equal(forward?.stage, 'forward-merge');
+    assert.match(forward!.text, /sync pull request opencrvs\/opencrvs-embargo#75 merged, so develop in opencrvs\/opencrvs-embargo has the head of the public develop/);
+    const building = { ...securityStatus([null, null], { started: false, states: [null, null, null] }, 'building') };
+    building.original = { ...building.original, pullRequest: null };
+    assert.equal(syncMove(building, { ...sync, base: 'release/2.0.x' }, 'needs-person', PHASES)?.stage, 'execute');
+  });
+
+  test('does not move a card that a person moved on already', () => {
+    const merged = securityStatus([null, null], { started: false, states: [null, null, null] }, 'forward-missing');
+    for (const phase of ['forward-merge', 'merging', 'done', undefined]) assert.equal(syncMove(merged, sync, phase, PHASES), null, phase);
+  });
+});
+
 describe('ownsPullRequest', () => {
   test('takes only the branches of the targets, each in its own repository', () => {
     const security = securityStatus(['merged', 'merged'], { started: true, states: [null, null, null] }, 'disclosure-open');
@@ -185,6 +203,7 @@ function context(overrides: {
   /** An opened pull request, in the first evaluation of Factory, which files the pull request. */
   intake?: boolean;
   factoryAuthored?: boolean;
+  baseBranch?: string;
 }): Context {
   const repository = overrides.repository ?? 'opencrvs/opencrvs-core';
   return {
@@ -210,7 +229,7 @@ function context(overrides: {
       merged: overrides.intake ? false : (overrides.merged ?? true),
       factoryAuthored: overrides.factoryAuthored ?? true,
       headBranch: overrides.headBranch,
-      baseBranch: 'release/2.0.x',
+      baseBranch: overrides.baseBranch ?? 'release/2.0.x',
       createdAt: '2026-12-17T07:00:00Z',
     },
   } as unknown as Context;
@@ -388,6 +407,40 @@ describe('hotfixGithubRules', () => {
     fail = true;
     assert.equal(await attachTo({}), undefined);
     assert.equal(reads, 2);
+  });
+
+  test('move a security card back from Needs a person when a person merges its sync pull request, and not when a person closes it', async () => {
+    const rules = hotfixGithubRules(options(async () => securityStatus([null, null], { started: false, states: [null, null, null] }, 'forward-missing')));
+    const sync = { board: 'hotfix', stages: ['needs-person'], headBranch: 'sync/1-develop-81456526', baseBranch: 'develop', number: 75, repository: EMBARGO, url: SECURITY_ISSUE };
+    assert.deepEqual(await rules.pullRequestMerged!(context(sync)), {
+      type: 'transition',
+      idempotencyKey: 'delivery-1:hotfix-sync-forward-merge',
+      board: 'hotfix',
+      stage: 'forward-merge',
+      message: {
+        text: 'The sync pull request opencrvs/opencrvs-embargo#75 merged, so develop in opencrvs/opencrvs-embargo has the head of the public develop. The factory goes on with the forward merge.',
+      },
+    });
+    assert.equal(await rules.pullRequestClosed!(context({ ...sync, merged: false })), undefined);
+    // The sync branch of another issue, the same branch in a public repository, and a card of an issue in the repository of the release lines.
+    assert.equal(await rules.pullRequestMerged!(context({ ...sync, headBranch: 'sync/2-develop-81456526' })), undefined);
+    assert.equal(await rules.pullRequestMerged!(context({ ...sync, repository: CORE })), undefined);
+    assert.equal(await rules.pullRequestMerged!(context({ ...sync, url: 'https://github.com/opencrvs/opencrvs-core/issues/1', repository: CORE })), undefined);
+  });
+
+  test('attach a sync pull request to the security card, and never move the card to Review for it', async () => {
+    const review = { type: 'transition', idempotencyKey: 'other:review', board: 'hotfix', stage: 'pr-review' } as const;
+    const rules = hotfixGithubRules(options(async () => embargoStatus()), {
+      pullRequestOpened: async opened => (opened.pullRequestIntake ? { ...filedPullRequest(75), type: 'upsertLinkedWorkItem', source: 'github-pr', idempotencyKey: 'other:intake' } : review),
+    });
+    const sync = { board: 'hotfix', stages: ['execute'], headBranch: 'sync/1-20x-81456526', number: 75, repository: EMBARGO, url: SECURITY_ISSUE };
+    const intake = await rules.pullRequestOpened!(context({ ...sync, intake: true }));
+    assert.deepEqual((intake as { attachTo?: unknown }).attachTo, { workItemId: 'card-1' });
+    // The second evaluation would move the card from Building to Review. A sync pull request is not the fix.
+    assert.equal(await rules.pullRequestOpened!(context(sync)), undefined);
+    // A sync pull request in a public repository gets a card of its own.
+    const outside = await rules.pullRequestOpened!(context({ ...sync, repository: CORE, intake: true }));
+    assert.equal((outside as { attachTo?: unknown }).attachTo, undefined);
   });
 
   test('change only the decision that files an opened pull request, and keep the other rules of the deployment', async () => {
