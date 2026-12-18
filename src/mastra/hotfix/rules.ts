@@ -24,6 +24,10 @@
  *
  * While the card is in Forward merge or Disclose, the rules do not move it:
  * the agent reads the same status when it ends its run.
+ *
+ * The rule for an opened pull request attaches the pull requests of a
+ * security card to the card (see `opened` below). Factory's default rule
+ * still decides for all other pull requests.
  */
 
 import { defaultGithubRules, type GithubRuleOverrides } from '@mastra/factory/integrations/github/default-rules';
@@ -123,28 +127,40 @@ export function hotfixMove(status: HotfixStatus, pull: EventPullRequest | null, 
  * and Factory's default rules when they do not set the event.
  */
 export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleOverrides = {}): GithubRuleOverrides {
-  const fallback = (event: 'pullRequestMerged' | 'pullRequestClosed'): Rule | null | undefined => (event in base ? base[event] : defaultGithubRules[event]);
+  type Event = 'pullRequestOpened' | 'pullRequestMerged' | 'pullRequestClosed';
+  const fallback = (event: Event): Rule | null | undefined => (event in base ? base[event] : defaultGithubRules[event]);
+
+  /**
+   * The hotfix of the issue, when the pull request of the event is one of its
+   * pull requests. Null when it is not, or when GitHub cannot be read: then
+   * `effect` tells in the log what happens.
+   */
+  const hotfixOf = async (context: RuleContext, issue: HotfixIssueRef, effect: string): Promise<{ status: HotfixStatus; pull: EventPullRequest } | null> => {
+    const pullRequest = context.pullRequest;
+    if (!pullRequest) return null;
+    // A pull request that is not a branch of the issue is not a pull request of the hotfix.
+    const prefixes = [`hotfix/${issue.number}-`, ...(issue.security ? [`security/${issue.number}-`] : [])];
+    if (!prefixes.some(prefix => pullRequest.headBranch.startsWith(prefix))) return null;
+    let status: HotfixStatus | RejectedIssue;
+    try {
+      status = await options.status(issue);
+    } catch (error) {
+      console.warn(`[hotfix] Could not read the pull requests of issue #${issue.number}, so ${effect}: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+    if (!('stage' in status)) return null;
+    const pull = { number: pullRequest.number, repository: context.repository.fullName, head: pullRequest.headBranch };
+    return ownsPullRequest(status, pull) ? { status, pull } : null;
+  };
 
   const decide = async (event: 'pullRequestMerged' | 'pullRequestClosed', context: RuleContext): Promise<RuleDecision> => {
     const other = fallback(event);
     if (context.board !== options.boardKey || options.enabled?.() === false) return other ? other(context) : undefined;
     const issue = options.issueOf(context.item);
-    const pullRequest = context.pullRequest;
-    if (!issue || !pullRequest) return undefined;
-    // A pull request that is not a branch of the issue moves nothing on the hotfix board.
-    const prefixes = [`hotfix/${issue.number}-`, ...(issue.security ? [`security/${issue.number}-`] : [])];
-    if (!prefixes.some(prefix => pullRequest.headBranch.startsWith(prefix))) return undefined;
-    let status: HotfixStatus | RejectedIssue;
-    try {
-      status = await options.status(issue);
-    } catch (error) {
-      console.warn(`[hotfix] Could not read the pull requests of issue #${issue.number}, so the card stays where it is: ${error instanceof Error ? error.message : String(error)}`);
-      return undefined;
-    }
-    if (!('stage' in status)) return undefined;
-    const pull = { number: pullRequest.number, repository: context.repository.fullName, head: pullRequest.headBranch };
-    if (!ownsPullRequest(status, pull)) return undefined;
-    const move = hotfixMove(status, pull, context.item?.stages[0], options.phases);
+    if (!issue) return undefined;
+    const hotfix = await hotfixOf(context, issue, 'the card stays where it is');
+    if (!hotfix) return undefined;
+    const move = hotfixMove(hotfix.status, hotfix.pull, context.item?.stages[0], options.phases);
     if (!move) return undefined;
     return {
       type: 'transition',
@@ -155,8 +171,39 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
     };
   };
 
+  /**
+   * Attaches each pull request of a security card to the card. Factory
+   * attaches a pull request to the card that opened it only when the pull
+   * request is in the repository of the issue of the card. The issue of a
+   * security card is in the security repository, and its pull requests are in
+   * the embargo repository, or in the public repositories for the disclosure.
+   * So Factory gave each of them a card of its own on the Main board, and the
+   * security card could not enter Review: "Review holds only cards with a pull
+   * request".
+   *
+   * Factory evaluates an opened pull request two times. The first evaluation
+   * (`pullRequestIntake`) files the pull request: this rule adds `attachTo` to
+   * that decision. The second evaluation moves the card from Building to
+   * Review, as for a hotfix card in the repository of the release lines. A
+   * forward-merge or a public pull request opens after Building, so it moves
+   * nothing.
+   */
+  const opened = async (context: RuleContext): Promise<RuleDecision> => {
+    const other = fallback('pullRequestOpened');
+    const decision = other ? await other(context) : undefined;
+    if (context.board !== options.boardKey || options.enabled?.() === false || context.pullRequestIntake !== true) return decision;
+    if (!decision || decision.type !== 'upsertLinkedWorkItem' || decision.attachTo || decision.closesIssue) return decision;
+    const item = context.item;
+    const issue = options.issueOf(item);
+    // Only a pull request that the factory opened. The card of the pull request of a person stays as it is.
+    if (!item || !issue?.security || !context.pullRequest?.factoryAuthored) return decision;
+    if (!(await hotfixOf(context, issue, 'the pull request gets a card of its own'))) return decision;
+    return { ...decision, attachTo: { workItemId: item.id } };
+  };
+
   return {
     ...base,
+    pullRequestOpened: opened,
     pullRequestMerged: context => decide('pullRequestMerged', context),
     pullRequestClosed: context => decide('pullRequestClosed', context),
   };

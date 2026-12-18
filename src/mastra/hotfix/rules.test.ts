@@ -174,7 +174,19 @@ describe('issueRefOf', () => {
 type Rule = NonNullable<ReturnType<typeof hotfixGithubRules>['pullRequestMerged']>;
 type Context = Parameters<Rule>[0];
 
-function context(overrides: { board: string; stages: string[]; headBranch: string; number: number; merged?: boolean; repository?: string; url?: string }): Context {
+function context(overrides: {
+  board: string;
+  stages: string[];
+  headBranch: string;
+  number: number;
+  merged?: boolean;
+  repository?: string;
+  url?: string;
+  /** An opened pull request, in the first evaluation of Factory, which files the pull request. */
+  intake?: boolean;
+  factoryAuthored?: boolean;
+}): Context {
+  const repository = overrides.repository ?? 'opencrvs/opencrvs-core';
   return {
     tenant: { orgId: 'org', projectId: 'project' },
     actor: { type: 'github', login: 'riku', trusted: true, factoryAuthored: false },
@@ -182,24 +194,42 @@ function context(overrides: { board: string; stages: string[]; headBranch: strin
     cause: 'github',
     causalChain: [],
     configVersion: 'test',
-    event: 'pullRequestMerged',
+    event: overrides.intake ? 'pullRequestOpened' : 'pullRequestMerged',
     deliveryId: 'delivery-1',
     factory: { createdAt: '2026-01-01T00:00:00Z' },
-    repository: { id: 1, fullName: overrides.repository ?? 'opencrvs/opencrvs-core' },
+    repository: { id: 1, fullName: repository },
     board: overrides.board,
-    item: { url: overrides.url ?? 'https://github.com/opencrvs/opencrvs-core/issues/1', stages: overrides.stages } as unknown as Context['item'],
+    item: { id: 'card-1', url: overrides.url ?? 'https://github.com/opencrvs/opencrvs-core/issues/1', stages: overrides.stages } as unknown as Context['item'],
+    ...(overrides.intake ? { pullRequestIntake: true, intake: { board: 'work', initialPhase: 'intake' } } : {}),
     pullRequest: {
       number: overrides.number,
       title: 'Fix',
-      url: 'https://github.com/opencrvs/opencrvs-core/pull/1',
-      state: 'closed',
+      url: `https://github.com/${repository}/pull/${overrides.number}`,
+      state: overrides.intake ? 'open' : 'closed',
       draft: false,
-      merged: overrides.merged ?? true,
-      factoryAuthored: true,
+      merged: overrides.intake ? false : (overrides.merged ?? true),
+      factoryAuthored: overrides.factoryAuthored ?? true,
       headBranch: overrides.headBranch,
       baseBranch: 'release/2.0.x',
+      createdAt: '2026-12-17T07:00:00Z',
     },
   } as unknown as Context;
+}
+
+const SECURITY_ISSUE = 'https://github.com/opencrvs/security/issues/1';
+
+/** The pull request card that Factory's default rule files for an opened pull request in `repository`. */
+function filedPullRequest(number: number, repository = EMBARGO) {
+  return {
+    type: 'upsertLinkedWorkItem',
+    idempotencyKey: 'delivery-1:pull-request-intake',
+    board: 'work',
+    source: 'github-pr',
+    sourceKey: `github:1:pull-request:${number}`,
+    title: 'Fix',
+    url: `https://github.com/${repository}/pull/${number}`,
+    stage: 'intake',
+  };
 }
 
 describe('hotfixGithubRules', () => {
@@ -286,5 +316,90 @@ describe('hotfixGithubRules', () => {
     const defaults = hotfixGithubRules(hotfixOnly);
     assert.equal(await defaults.pullRequestMerged!(context({ board: 'work', stages: ['pr-review'], headBranch: 'feature', number: 10 })), undefined);
     assert.equal(read, false);
+  });
+
+  /** The fields of a decision that `filedPullRequest()` gives. */
+  function filed(decision: unknown) {
+    const { type, idempotencyKey, board, source, sourceKey, title, url, stage } = decision as Record<string, unknown>;
+    return { type, idempotencyKey, board, source, sourceKey, title, url, stage };
+  }
+
+  const embargoStatus = () => securityStatus([null, null], { started: false, states: [null, null, null] }, 'original-open');
+
+  test('attach the pull requests of a security card to the card, so that the card can enter Review', async () => {
+    let read: unknown;
+    const rules = hotfixGithubRules(
+      options(async issue => {
+        read = issue;
+        return embargoStatus();
+      }),
+    );
+    // Factory's default rule files the pull request on a card of its own on the Main board. The rule attaches it to the security card.
+    const original = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE, intake: true }));
+    assert.deepEqual(read, { number: 1, security: true });
+    assert.deepEqual((original as { attachTo?: unknown }).attachTo, { workItemId: 'card-1' });
+    assert.deepEqual(filed(original), filedPullRequest(67));
+    // The forward-merge pull requests in the embargo repository, and the public pull requests of the disclosure, attach too.
+    const later = [
+      { stages: ['forward-merge'], headBranch: 'hotfix/1-into-develop', repository: EMBARGO },
+      { stages: ['disclose'], headBranch: 'security/1-develop', repository: CORE },
+    ];
+    for (const { stages, headBranch, repository } of later) {
+      const decision = await rules.pullRequestOpened!(context({ board: 'hotfix', stages, headBranch, number: 70, repository, url: SECURITY_ISSUE, intake: true }));
+      assert.deepEqual((decision as { attachTo?: unknown }).attachTo, { workItemId: 'card-1' }, headBranch);
+      assert.deepEqual(filed(decision), filedPullRequest(70, repository), headBranch);
+    }
+  });
+
+  test('give the pull request a card of its own when it is not a factory pull request of a security card', async () => {
+    let reads = 0;
+    let enabled = true;
+    let fail = false;
+    const rules = hotfixGithubRules({
+      ...options(async () => {
+        reads++;
+        if (fail) throw new Error('Bad credentials');
+        return embargoStatus();
+      }),
+      enabled: () => enabled,
+    });
+    const attachTo = async (overrides: Partial<Parameters<typeof context>[0]>) => {
+      const decision = await rules.pullRequestOpened!(
+        context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE, intake: true, ...overrides }),
+      );
+      assert.equal((decision as { type?: string } | undefined)?.type, 'upsertLinkedWorkItem');
+      return (decision as { attachTo?: unknown }).attachTo;
+    };
+    // A card of an issue in the repository of the release lines: Factory attaches its pull requests itself.
+    assert.equal(await attachTo({ url: 'https://github.com/opencrvs/opencrvs-core/issues/1', repository: CORE }), undefined);
+    // A pull request of a person, and a branch of another issue.
+    assert.equal(await attachTo({ factoryAuthored: false }), undefined);
+    assert.equal(await attachTo({ headBranch: 'hotfix/2-20x' }), undefined);
+    // A card on another board, or while the hotfix rules are off.
+    assert.equal(await attachTo({ board: 'work' }), undefined);
+    enabled = false;
+    assert.equal(await attachTo({}), undefined);
+    enabled = true;
+    assert.equal(reads, 0);
+    // A branch of the issue in a repository that has no pull request of the hotfix.
+    assert.equal(await attachTo({ repository: 'opencrvs/opencrvs-farajaland' }), undefined);
+    assert.equal(reads, 1);
+    // GitHub cannot be read: the pull request gets a card of its own, as before.
+    fail = true;
+    assert.equal(await attachTo({}), undefined);
+    assert.equal(reads, 2);
+  });
+
+  test('change only the decision that files an opened pull request, and keep the other rules of the deployment', async () => {
+    const review = { type: 'transition', idempotencyKey: 'other:review', board: 'hotfix', stage: 'pr-review' } as const;
+    const rules = hotfixGithubRules(options(async () => embargoStatus()), {
+      pullRequestOpened: async opened => (opened.pullRequestIntake ? { ...filedPullRequest(67), type: 'upsertLinkedWorkItem', source: 'github-pr', idempotencyKey: 'other:intake' } : review),
+    });
+    const intake = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE, intake: true }));
+    assert.equal((intake as { idempotencyKey?: string }).idempotencyKey, 'other:intake');
+    assert.deepEqual((intake as { attachTo?: unknown }).attachTo, { workItemId: 'card-1' });
+    // The second evaluation moves the card to Review. The rule does not change it.
+    const move = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE }));
+    assert.deepEqual(move, review);
   });
 });
