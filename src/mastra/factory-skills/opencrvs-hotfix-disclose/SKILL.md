@@ -35,7 +35,7 @@ Do the targets one at a time, in their order.
    - `git log origin/<base>..<head>` shows one commit, and its message is `title`. If it does not, run the `git reset --soft` command again.
    - The diff (`git diff origin/<base>..<head>`) becomes public too. If the `CHANGELOG.md` entry or a code comment describes the vulnerability or says where the problem is, push nothing and report `needs-person` with the lines. Do not change the diff yourself: people reviewed it in the embargo repository.
 3. Run the tests of the fix. Push: `git push origin <head>`. Never force-push.
-4. Open the pull request with the `gh pr create` command at the end of `next`, and add `--body-file <file>`. The title is `title`, for example "Security fix for 2.0.x". The pull request is public, so its description:
+4. Open the pull request with the `gh pr create` command at the end of `next`, and add `--body-file <file>`. Run it as a command of its own. Do not open two pull requests with one command (with `&&`, `;` or a loop). Factory links a pull request to this card only when the output of the command has exactly one pull request URL. When the pull request has no link, its merge does not move the card. The title is `title`, for example "Security fix for 2.0.x". The pull request is public, so its description:
    - says "Fixes a security vulnerability. Details will be published in a security advisory.",
    - says "The proof is not public, because this is a security fix. Ask the security team for it.",
    - has the section `## Conflicts resolved by the factory` when you resolved conflicts: name the files and what you kept, not the problem that the fix solves,

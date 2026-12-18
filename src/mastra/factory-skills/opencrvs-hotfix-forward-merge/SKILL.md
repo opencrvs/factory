@@ -48,6 +48,8 @@ Do the targets one at a time, in the order of `forward`.
    ```sh
    gh pr create --repo opencrvs/opencrvs-core --base <base> --head <head> --title "[<target>] <title of the original pull request>" --body-file <file>
    ```
+   Run each `gh pr create` as a command of its own. Do not open two pull requests with one command (with `&&`, `;` or a loop). Factory links a pull request to this card only when the output of the command has exactly one pull request URL. When the pull request has no link, its merge does not move the card.
+
    The description has these parts:
    - `Fixes #<issue>` on the first line. A merge into a release line does not close the issue. The merge into `develop` closes it.
    - A link to the original pull request and to the cherry-picked commit.
@@ -63,7 +65,7 @@ When `embargo` is true, the vulnerability is not public, and nothing of the fix 
 
 - Do all git work in the checkout of `opencrvs-embargo` at the workspace root. There `origin` is the embargo repository.
 - `hotfix_prepare_branch` first checks that the branch of the target in `opencrvs-embargo` has the head of the same branch in opencrvs-core. When it returns `sync.status: sync-needed`, run exactly the command in `next` in the checkout of `opencrvs-embargo`: it replaces the embargo branch with the public one, with a lease. When it returns `sync.status: merge-needed`, the embargo branch has another fix that is not public yet: run exactly the command in `next`, with no local changes. It merges the public branch into the embargo branch and pushes the merge without force, so the other fix stays. If that merge stops with conflicts, run `git merge --abort`, push nothing and report `needs-person`: do not resolve them. Then call `hotfix_prepare_branch` again. If a push fails, report `needs-person`. The sync command is the only forced push that you may do, and the merge command is the only merge that you may push to a release branch or `develop`.
-- Open the pull requests with `gh pr create --repo opencrvs/opencrvs-embargo`. Instead of `Fixes #<issue>`, write `Part of opencrvs/security#<issue>` on the first line: a closing keyword would close the security issue too early.
+- Open the pull requests with `gh pr create --repo opencrvs/opencrvs-embargo`, one command for each pull request, as in step 6. Instead of `Fixes #<issue>`, write `Part of opencrvs/security#<issue>` on the first line: a closing keyword would close the security issue too early.
 - The pull requests are private: the title and the description can describe the vulnerability. Use the title `[<target>] <title of the original pull request>`. The `CHANGELOG.md` entry and the code comments cannot describe it, because the diff becomes public at the disclosure. Keep the commit messages neutral too, as a second safety. The disclosure replaces them with one neutral commit.
 - For extra work in a patch repository (such as opencrvs-countryconfig), use `hotfix_save_patch`. Never push it.
 

@@ -68,8 +68,12 @@ export function ownsPullRequest(status: HotfixStatus, pull: EventPullRequest): b
   return (status.disclosure?.targets ?? []).some(target => sameName(target.repository, pull.repository) && target.head === pull.head);
 }
 
-/** Where a hotfix card goes after a pull request of the issue merged or closed. Null when it stays. */
-export function hotfixMove(status: HotfixStatus, pull: EventPullRequest, phase: string | undefined, phases: HotfixRulesOptions['phases']): { stage: string; text: string } | null {
+/**
+ * Where a hotfix card goes after a pull request of the issue merged or closed.
+ * Null when it stays. `pull` is null when no event started the check (see
+ * sweep.ts): then the merge of the original pull request moves nothing.
+ */
+export function hotfixMove(status: HotfixStatus, pull: EventPullRequest | null, phase: string | undefined, phases: HotfixRulesOptions['phases']): { stage: string; text: string } | null {
   if (!phase || [phases.done, phases.canceled, phases.forwardMerge, phases.disclose].includes(phase)) return null;
   const name = (repository: string) => (status.embargo ? repository : '');
   const closed = [
@@ -84,7 +88,7 @@ export function hotfixMove(status: HotfixStatus, pull: EventPullRequest, phase: 
     };
   }
   const original = status.original.pullRequest;
-  if (original?.state === 'merged' && original.number === pull.number && sameName(pull.repository, status.codeRepository)) {
+  if (pull && original?.state === 'merged' && original.number === pull.number && sameName(pull.repository, status.codeRepository)) {
     // A card that waits for merges or for the disclosure already had its forward merge: GitHub sent the event again.
     if (phase === phases.merging || phase === phases.disclosureWait) return null;
     return { stage: phases.forwardMerge, text: `The original pull request ${name(status.codeRepository)}#${original.number} into ${status.original.base} merged. The factory now opens the forward-merge pull requests.` };

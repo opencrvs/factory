@@ -47,7 +47,8 @@ import { CORE_RISK_MAP, REQUIRED_SECTIONS } from './review-level/risk-map';
 import { checkHotfixConfig, checkSecurityConfig, parseHotfixConfig, repositoryName, type HotfixConfig, type RepositoryRef, type SecurityConfig } from './hotfix/config';
 import { githubAppDocs, githubAppHotfix, type HotfixGithub } from './hotfix/github';
 import { factoryCardOf, HotfixIntegration } from './hotfix/integration';
-import { hotfixGithubRules } from './hotfix/rules';
+import { hotfixGithubRules, type HotfixRulesOptions } from './hotfix/rules';
+import { HotfixSweepIntegration } from './hotfix/sweep';
 import { parseSecurityProject, securityStatusSteps } from './hotfix/project-status';
 import { issueRefOf, readSecurityStatus, type SecuritySites } from './hotfix/security';
 import { readHotfixStatus } from './hotfix/status';
@@ -161,6 +162,24 @@ const hotfixConfig = parseHotfixConfig(process.env);
 let hotfixReady = false;
 let hotfixSecurity: SecuritySites | null = null;
 
+/**
+ * How the hotfix cards move when their pull requests merge or close: the
+ * GitHub rules (hotfix/rules.ts) and the sweep that is their backstop
+ * (hotfix/sweep.ts) use the same options.
+ */
+const hotfixRules: HotfixRulesOptions | null = hotfixConfig
+  ? {
+      boardKey: HOTFIX_BOARD_KEY,
+      phases: HOTFIX_PHASES,
+      issueOf: item => issueRefOf(item?.url, hotfixConfig, hotfixSecurity?.config),
+      status: issue =>
+        issue.security && hotfixSecurity
+          ? readSecurityStatus(hotfixConfig, hotfixGithub!, hotfixSecurity, issue.number)
+          : readHotfixStatus(hotfixConfig, hotfixGithub!, issue.number),
+      enabled: () => hotfixReady,
+    }
+  : null;
+
 const github = new GithubIntegration({
   appId: requiredEnv('GITHUB_APP_ID'),
   privateKey: requiredEnv('GITHUB_APP_PRIVATE_KEY'),
@@ -172,20 +191,7 @@ const github = new GithubIntegration({
   // requests, and a security card also the public pull requests of its
   // disclosure. These rules move it when they merge or close (see
   // hotfix/rules.ts). The cards of the other boards keep Factory's rules.
-  ...(hotfixConfig
-    ? {
-        rules: hotfixGithubRules({
-          boardKey: HOTFIX_BOARD_KEY,
-          phases: HOTFIX_PHASES,
-          issueOf: item => issueRefOf(item?.url, hotfixConfig, hotfixSecurity?.config),
-          status: issue =>
-            issue.security && hotfixSecurity
-              ? readSecurityStatus(hotfixConfig, hotfixGithub!, hotfixSecurity, issue.number)
-              : readHotfixStatus(hotfixConfig, hotfixGithub!, issue.number),
-          enabled: () => hotfixReady,
-        }),
-      }
-    : {}),
+  ...(hotfixRules ? { rules: hotfixGithubRules(hotfixRules) } : {}),
 });
 
 const hotfixGithub: HotfixGithub | null = hotfixConfig ? githubAppHotfix(github, hotfixConfig.repository, factoryAppLogin) : null;
@@ -229,10 +235,14 @@ function runningHotfixConfig(config: HotfixConfig): HotfixConfig {
   return { ...config, security: hotfixSecurity?.config ?? null };
 }
 
-/** The hotfix tools for the agents: only when the configuration is correct. */
+/**
+ * The hotfix tools for the agents, and the sweep that moves the cards that no
+ * event of GitHub moved: only when the configuration is correct.
+ */
 function hotfixIntegrations(): FactoryIntegration[] {
-  if (!hotfixConfig || !hotfixGithub || !hotfixReady) return [];
+  if (!hotfixConfig || !hotfixGithub || !hotfixReady || !hotfixRules) return [];
   return [
+    new HotfixSweepIntegration(hotfixRules),
     new HotfixIntegration({
       config: runningHotfixConfig(hotfixConfig),
       github: hotfixGithub,
