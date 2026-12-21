@@ -9,6 +9,13 @@ The goal: in most cases, a reviewer decides from the description alone. The desc
 
 No person approves the draft. Post it when it is ready. Write in Simplified Technical English: short sentences, active voice and common words.
 
+Keep it short. A person must be able to read the description in one minute:
+
+- Write about 20 lines of text or less, without the callout, the images and the videos.
+- Give each fact one time. Do not repeat a fact of one section in another section.
+- Use a table only when it is shorter than the same text in a list.
+- Open the pull request only with the complete description. Never open it with a placeholder, such as "The full description follows".
+
 ## The review level
 
 The description starts with a GitHub callout that gives the review level. Use one of these three:
@@ -85,21 +92,23 @@ Copy this template. Put the callout of your level at the top, and replace each c
 - Videos: one before the fix and one after it, with the same steps and a caption for each step. Record them with Playwright.
 - The new test: its name, a link to the CI run where it fails on the base commit, and a link to the run where it passes on this pull request.
 - A flaky test: the result of the reproduction command before and after the fix, for example "6 failures in 30 runs" and "0 failures in 30 runs".
-- A bug with no UI: the request and the response, or the log lines, from before and after the fix. -->
+- A visual change, for example a certificate, a PDF or a screen: a screenshot before the fix and one after it.
+- A bug with no UI: the request and the response, or the log lines, from before and after the fix.
+Give each proof in one line, with its link. Do not add measurements that the screenshots or the test already show. -->
 
 ## Root cause
 
-<!-- One or two sentences, with links to the commit and the pull request that caused the problem. -->
+<!-- One sentence, with links to the commit and the pull request that caused the problem. -->
 
 ## Affected versions
 
-<!-- | Release branch | Test result | Backport PR |
-     | -------------- | ----------- | ----------- |
-     Or "Not applicable" and the reason, for example for a flaky test. -->
+<!-- One line: the release branches that have the problem, or "Not applicable" and the reason, for example for a flaky test. Add a table only when a backport pull request exists:
+     | Release branch | Backport PR |
+     | -------------- | ----------- | -->
 
 ## Scope
 
-<!-- The changes, grouped by purpose. Then what does not change, for example "No database migration". -->
+<!-- A list of the changed files or areas, one line each, five lines or less. Then "Not in this PR:" and the related problems that this pull request does not fix, in one line. -->
 
 ## Review agent result
 
@@ -107,7 +116,7 @@ Copy this template. Put the callout of your level at the top, and replace each c
 
 ## What the factory learned
 
-<!-- Each fact that was missing or wrong, what it cost, and the context file that changed. "Nothing" when nothing changed. -->
+<!-- "Nothing" in most cases. Otherwise, one line for each context file that this pull request changes: the fact that was missing or wrong. -->
 ```
 
 ## The proof
@@ -115,6 +124,7 @@ Copy this template. Put the callout of your level at the top, and replace each c
 - Collect the "before" half before the first edit, because the edit removes the old behaviour.
 - Put the videos and the screenshots in the description with `gh pr edit <number> --attach ./before.webm --attach ./after.webm`. A video shows as a player. In the body, refer to each file by its local path, and gh puts the URL of the upload in its place.
 - If `gh pr edit` fails on opencrvs-core, upload with `gh pr comment <number> --attach ./before.webm --attach ./after.webm --body "Before and after"`, and link that comment in `## Proof`.
+- Never push a branch or a commit to hold images or videos. If both commands fail, say so in `## Proof`.
 
 ## Posting
 
