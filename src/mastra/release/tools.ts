@@ -8,7 +8,7 @@ import type { BoundCard } from '../hotfix/tools.ts';
 import { versionOfReleaseTitle, type ReleaseConfig } from './config.ts';
 import type { NpmRegistry, ReleaseBoardGithub } from './github.ts';
 import { publishVersion, type PublishResult } from './publish.ts';
-import { FACTORY_SUBSECTIONS, prepareReleasePullRequest, type ChangelogEntry, type ReleasePullRequestResult, type SkippedTicket } from './pull-request.ts';
+import { ENTRY_WORD_LIMIT, FACTORY_SUBSECTIONS, prepareReleasePullRequest, type ChangelogEntry, type ReleasePullRequestResult, type SkippedTicket } from './pull-request.ts';
 import { readScope, type ReleaseScope } from './scope.ts';
 import { publishToolkit, readToolkitStatus, type ToolkitPublishResult, type ToolkitStatus } from './toolkit.ts';
 
@@ -129,7 +129,11 @@ export function createReleaseTools(options: ReleaseToolsOptions) {
           .array(
             z.object({
               subsection: z.enum(FACTORY_SUBSECTIONS).describe('The subsection of the entry. Never Security: people write it.'),
-              text: z.string().describe(`One line, with no bullet, in the style of the other entries. End it with the link to the ticket, for example [#14690](https://github.com/${core}/issues/14690).`),
+              text: z
+                .string()
+                .describe(
+                  `One line, with no bullet, as the opencrvs-changelog skill says: a bold lead, then what the reader sees and what they must do, in at most ${ENTRY_WORD_LIMIT} words without the link. End it with the link to the ticket, for example [#14690](https://github.com/${core}/issues/14690).`,
+                ),
             }),
           )
           .optional()

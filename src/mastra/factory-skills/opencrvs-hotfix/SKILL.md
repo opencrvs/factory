@@ -36,6 +36,7 @@ If the tool rejects the issue, stop and report the outcome that goes to a person
    - Put it under the topmost section of the line, for example `## 2.0.9`. `init-release.yml` made that section. Do not make a new section.
    - Put it in the correct subsection: `### Security`, `### Breaking changes`, `### Improvements` or `### Bug fixes`. Add the subsection when the section does not have it, in this order.
    - End the entry with a link to the issue: `[#14194](https://github.com/opencrvs/opencrvs-core/issues/14194)`.
+   - Write it with the `opencrvs-changelog` skill: a bold lead, at most 60 words, no details of the code, and `**Action:**` when countries must do something. The entry becomes a part of the release notes. A security fix follows "Security issues" below instead.
 3. Run the gates of the plan, then push: `git push origin <head>`. The push adds your commits to the linked branch. Never delete the branch or force-push it, because that removes the link.
 4. Open the pull request with `gh pr create --repo opencrvs/opencrvs-core --base <base> --head <head> --title "<title>" --body-file <file>`. Run it as a command of its own: Factory links a pull request to this card only when the output of the command has exactly one pull request URL. Do not use `source_control_create_change_request`: it opens the pull request into the default branch. Write the description with the `opencrvs-pr-description` skill, and put `Fixes #<issue>` in it. A merge into a release line does not close the issue. The merge into `develop` closes it at the end.
 5. If a pull request from `<head>` is already open, push to it. Do not open a second one.
@@ -115,6 +116,6 @@ Check also these rules:
 
 - The pull request goes into the line of the issue (`release/<line>`), from `hotfix/<issue>-<line without dots>`.
 - The change is only the fix and its test. It does not change the versions in `package.json`.
-- The `CHANGELOG.md` entry is under the topmost section of the line, in the correct subsection, with a link to the issue.
+- The `CHANGELOG.md` entry is under the topmost section of the line, in the correct subsection, with a link to the issue, and it follows the `opencrvs-changelog` skill.
 - A security fix in a public repository follows the security rules above. A pull request that describes the vulnerability requests changes.
 - For a security card, the pull request is in `opencrvs-embargo`, which is private. There the review and the test report can describe the vulnerability, and you can test with the real steps. Request changes when the `CHANGELOG.md` entry or a code comment describes the vulnerability (the diff becomes public at the disclosure), when the description has a closing keyword for the security issue, or when a part of the fix is in a public repository.

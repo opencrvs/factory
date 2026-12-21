@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { changelogSection } from '../hotfix/release.ts';
-import { addChangelogEntries, checkEntries, mergedPullRequests, prepareReleasePullRequest, type ChangelogEntry } from './pull-request.ts';
+import { addChangelogEntries, checkEntries, entryWords, longEntries, mergedPullRequests, prepareReleasePullRequest, type ChangelogEntry } from './pull-request.ts';
 import { readScope } from './scope.ts';
 import { CHANGELOG_215, CONFIG, doneIssue, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
 
 const ENTRY_14700: ChangelogEntry = {
   subsection: 'Bug fixes',
-  text: 'The search shows the records of a new office again. [#14700](https://github.com/opencrvs/opencrvs-core/issues/14700)',
+  text: '**The search shows the records of a new office again.** [#14700](https://github.com/opencrvs/opencrvs-core/issues/14700)',
 };
+
+/** An entry of 68 words, as people wrote some of the entries of 2.1.5. */
+const LONG_TEXT = `Store the signature that an administrator attaches when they create a user. ${'Before, the client did not upload the file. '.repeat(7)}`.trim();
 
 /** A fake core whose milestone has a third done ticket, #14700, with no changelog entry, and no release pull request yet. */
 function coreWithMissingEntry(): FakeReleaseCore {
@@ -81,6 +84,30 @@ describe('checkEntries', () => {
     assert.match(problems({ ...ENTRY_14700, text: 'Other. [#14111](https://github.com/opencrvs/opencrvs-core/issues/14111)' }), /#14111 is not a ticket of the milestone 2\.1\.5/);
     assert.match(problems({ ...ENTRY_14700, text: 'Again. [#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)' }), /#14690 already has an entry/);
   });
+
+  test('needs a bold lead and at most 60 words without the link, as the opencrvs-changelog skill says', async () => {
+    const scope = await readScope(CONFIG, coreWithMissingEntry(), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    const problems = (text: string) => checkEntries(CONFIG, scope, [{ ...ENTRY_14700, text }], []).join('\n');
+    const link = '[#14700](https://github.com/opencrvs/opencrvs-core/issues/14700)';
+    assert.match(problems(`The search works again. ${link}`), /bold lead/);
+    assert.match(problems(`**The signature of a new user is saved.** ${LONG_TEXT} ${link}`), /it has 76 words\. Write at most 60 words/);
+    assert.equal(problems(`**The search works again.** It shows the records of a new office. **Action:** none. ${link}`), '');
+  });
+});
+
+describe('the length of the entries', () => {
+  test('counts the words without the bullet and the links', () => {
+    assert.equal(entryWords('- **An empty time field stays empty.** It shows "Required". [#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)'), 9);
+    assert.equal(entryWords('Run `npx @opencrvs/toolkit upgrade` — then restart.'), 6);
+  });
+
+  test('lists the entries of a section that have more than 60 words', () => {
+    const section = ['### Bug fixes', '', `- ${ENTRY_14700.text}`, `- ${LONG_TEXT} [#14350](https://github.com/opencrvs/opencrvs-core/issues/14350)`, ''].join('\n');
+    const long = longEntries(section);
+    assert.equal(long.length, 1);
+    assert.match(long[0]!.entry, /^Store the signature/);
+    assert.ok(long[0]!.words > 60);
+  });
 });
 
 describe('prepareReleasePullRequest', () => {
@@ -110,8 +137,23 @@ describe('prepareReleasePullRequest', () => {
     assert.match(result.body, /\/compare\/v2\.1\.4\.\.\.release\/2\.1\.x\): 3 commit\(s\), 2 file\(s\)/);
     assert.match(result.body, /Pull requests in the release: #14513, #14691\./);
     assert.match(result.body, /\| #14700 Fix &#35;13000 search \| Completed \| Completed \| added \|/);
+    assert.doesNotMatch(result.body, /more than 60 words/);
     // Nothing in it closes an issue: Factory would attach the pull request to the card of that issue.
     assert.deepEqual(closingReferences(result.body), []);
+  });
+
+  test('lists the entries of people that are too long, and does not change them', async () => {
+    const github = new FakeReleaseCore();
+    github.pulls.clear();
+    const long = `- ${LONG_TEXT} [#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)`;
+    const changelog = CHANGELOG_215.replace(/^- Time field fills in 01:00\. .*$/m, long);
+    github.files.set('sha-21x:CHANGELOG.md', changelog);
+    const result = await prepareReleasePullRequest(CONFIG, github, input());
+    assert.equal(result.status, 'branch-ready');
+    if (result.status !== 'branch-ready') return;
+    assert.equal(result.longEntries.length, 1);
+    assert.match(result.body, /These entries have more than 60 words[^\n]*\n  - #14690: "Store the signature that an administrator attaches when they create a user\. \.\.\." \(68 words\)/);
+    assert.equal(await github.fileAt('CHANGELOG.md', result.commit), changelog);
   });
 
   test('makes an empty commit when no entry is missing, so that there is always a pull request to review', async () => {

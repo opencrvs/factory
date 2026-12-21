@@ -119,6 +119,10 @@ Give each proof in one line, with its link. Do not add measurements that the scr
 <!-- "Nothing" in most cases. Otherwise, one line for each context file that this pull request changes: the fact that was missing or wrong. -->
 ```
 
+## The changelog entry
+
+When the change needs an entry in `CHANGELOG.md`, write it with the `opencrvs-changelog` skill. The entry becomes a part of the release notes, so keep it short. When countries need a detail that is not in the entry, for example an example of the new configuration or a query that finds the data to repair, put it in `## What changed` as a short code block. Give no other details of the code.
+
 ## The proof
 
 - Collect the "before" half before the first edit, because the edit removes the old behaviour.

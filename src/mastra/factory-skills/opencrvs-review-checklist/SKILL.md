@@ -36,12 +36,21 @@ For each change to `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, `docs/coding-standard
 - It is in the most specific file.
 - It does not add a second version of a fact that the file has already.
 
-## 5. Check the review level
+## 5. Check each changelog entry
+
+For each entry that the pull request adds to or changes in `CHANGELOG.md`, check that it follows the `opencrvs-changelog` skill:
+
+- It is in the correct subsection, and it ends with the link to the issue or the pull request.
+- It starts with a bold lead, and it has at most 60 words without the link. A Security entry has only the neutral words of the `opencrvs-hotfix` skill.
+- It names no internal function, service or file, and it has no SQL query or long code example. Those go in the description.
+- It has `**Action:**` when a country configuration or a deployment must change.
+
+## 6. Check the review level
 
 - The callout at the top of the description gives the level. The factory writes it again when it is lower than the changed files need, so it is never too low. Check that it is not too low for a reason that the factory cannot see, for example a missing proof.
 - For `marked` and `full`, each changed file in a risky area has a review comment of the factory on the lines to read, with a reason. When a comment points to the wrong lines, or a part to read has no comment, add a review comment there.
 
-## 6. Write the result
+## 7. Write the result
 
 Replace the comment in `## Review agent result` with this table. Keep every other section as it is.
 
@@ -53,6 +62,7 @@ Replace the comment in `## Review agent result` with this table. Keep every othe
 | The scope                               | pass / fail |                          |
 | The proofs                              | pass / fail |                          |
 | The context file changes                | pass / fail | "None" when there are none |
+| The changelog entries                   | pass / fail | "None" when there are none |
 | The review level                        | pass / fail |                          |
 ```
 

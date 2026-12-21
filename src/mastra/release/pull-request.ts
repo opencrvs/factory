@@ -1,5 +1,5 @@
 import { repositoryName } from '../hotfix/config.ts';
-import { changelogAnchor } from '../hotfix/release.ts';
+import { changelogAnchor, changelogSection } from '../hotfix/release.ts';
 import { formatVersion, parseVersion, releasePullRequestBranch, releasePullRequestTitle, type ReleaseConfig } from './config.ts';
 import type { BranchPullRequest, Comparison, ReleaseBoardGithub } from './github.ts';
 import { readScope, referencedNumbers, type ReleaseScope, type Ticket } from './scope.ts';
@@ -21,6 +21,27 @@ export interface ChangelogEntry {
 export interface SkippedTicket {
   ticket: number;
   reason: string;
+}
+
+/** The most words of an entry, without its links. The opencrvs-changelog skill gives the same limit. */
+export const ENTRY_WORD_LIMIT = 60;
+
+/** The number of words of a changelog entry, without its bullet and its links. */
+export function entryWords(entry: string): number {
+  const text = entry
+    .trim()
+    .replace(/^[-*]\s+/, '')
+    .replace(/\[[^\]]*\]\([^)]*\)/g, ' ');
+  return text.split(/\s+/).filter(word => /[\w`]/.test(word)).length;
+}
+
+/** The entries of a changelog section that have more words than the limit. */
+export function longEntries(section: string): Array<{ entry: string; words: number }> {
+  return section
+    .split('\n')
+    .filter(line => /^[-*]\s+\S/.test(line))
+    .map(line => ({ entry: line.replace(/^[-*]\s+/, '').trim(), words: entryWords(line) }))
+    .filter(({ words }) => words > ENTRY_WORD_LIMIT);
 }
 
 const HEADING = /^###\s+(.+?)\s*$/;
@@ -108,7 +129,10 @@ export function checkEntries(config: ReleaseConfig, scope: ReleaseScope, entries
     const text = entry.text.trim();
     if (!(FACTORY_SUBSECTIONS as readonly string[]).includes(entry.subsection)) problems.push(`${name}: the subsection must be one of ${FACTORY_SUBSECTIONS.join(', ')}. Only people write the Security subsection.`);
     if (text === '' || text.includes('\n')) problems.push(`${name}: write the entry on one line.`);
-    if (/^[-*#>]/.test(text)) problems.push(`${name}: start the entry with its text, not with "-", "*", "#" or ">". The tool adds the bullet.`);
+    if (/^[-#>]|^\*(?!\*)/.test(text)) problems.push(`${name}: start the entry with its text, not with "-", "*", "#" or ">". The tool adds the bullet.`);
+    else if (!/^\*\*[^*]+\*\*/.test(text)) problems.push(`${name}: start the entry with a bold lead, for example "**An empty time field stays empty.**" (see the opencrvs-changelog skill).`);
+    const words = entryWords(text);
+    if (words > ENTRY_WORD_LIMIT) problems.push(`${name}: it has ${words} words. Write at most ${ENTRY_WORD_LIMIT} words without the link, and put the details in the pull request of the ticket (see the opencrvs-changelog skill).`);
     const link = new RegExp(`\\[#(\\d+)\\]\\(https://github\\.com/${escapeRegExp(core)}/(?:issues|pull)/\\1\\)`);
     if (!link.test(text)) problems.push(`${name}: end the entry with the link to its ticket, for example [#14690](https://github.com/${core}/issues/14690).`);
     const numbers = referencedNumbers(text);
@@ -150,7 +174,7 @@ export function mergedPullRequests(comparison: Comparison): number[] {
 export function releasePullRequestBody(
   config: ReleaseConfig,
   scope: ReleaseScope,
-  input: { added: number; skipped: readonly SkippedTicket[]; changes: Comparison | null },
+  input: { added: number; skipped: readonly SkippedTicket[]; changes: Comparison | null; long: ReadonlyArray<{ entry: string; words: number }> },
 ): string {
   const core = repositoryName(config.repository);
   const { version, branch } = scope;
@@ -180,6 +204,20 @@ export function releasePullRequestBody(
     lines.push(`- The section names ${scope.changelog.outsideMilestone.map(number => `#${number}`).join(', ')}, which are not tickets of the milestone.`);
   }
   for (const entry of scope.changelog.unlinked) lines.push(`- This entry names no issue or pull request: "${neutral(entry)}"`);
+  if (input.long.length > 0) {
+    lines.push(`- These entries have more than ${ENTRY_WORD_LIMIT} words. The release notes are easier to read when each entry is short: a bold lead, what the reader sees, and what they must do. The details of the code go in the pull request of the ticket. Shorten them on this branch before the merge:`);
+    for (const { entry, words } of input.long) {
+      const refs = [...new Set(referencedNumbers(entry))];
+      const start = entry
+        .replace(/\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/[`*]/g, '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 12)
+        .join(' ');
+      lines.push(`  - ${refs.length > 0 ? `${refs.map(number => `#${number}`).join(', ')}: ` : ''}"${neutral(start)} ..." (${words} words)`);
+    }
+  }
 
   lines.push('', '## The changes of the release', '');
   if (scope.previousTag && input.changes) {
@@ -210,7 +248,19 @@ export type ReleasePullRequestResult =
   | { status: 'stopped'; version: string; problems: string[] }
   | { status: 'open'; version: string; pullRequest: BranchPullRequest; message: string }
   | { status: 'reviewed'; version: string; pullRequest: BranchPullRequest; message: string }
-  | { status: 'branch-ready'; version: string; branch: string; commit: string; added: number; title: string; body: string; next: string; message: string };
+  | {
+      status: 'branch-ready';
+      version: string;
+      branch: string;
+      commit: string;
+      added: number;
+      /** The entries of people that have more words than the limit. The pull request lists them for the reviewers. */
+      longEntries: Array<{ entry: string; words: number }>;
+      title: string;
+      body: string;
+      next: string;
+      message: string;
+    };
 
 /**
  * Prepares the release pull request of a version, in which people review the
@@ -262,17 +312,19 @@ export async function prepareReleasePullRequest(
   if (problems.length > 0 || !head) return { status: 'stopped', version, problems };
 
   const files: Record<string, string> = {};
+  const current = (await github.fileAt('CHANGELOG.md', head)) ?? '';
   if (input.entries.length > 0) {
-    const changelog = addChangelogEntries((await github.fileAt('CHANGELOG.md', head)) ?? '', version, input.entries);
+    const changelog = addChangelogEntries(current, version, input.entries);
     if (changelog === null) return { status: 'stopped', version, problems: [`CHANGELOG.md at the head of ${scope.branch.name} has no section "## ${version}".`] };
     files['CHANGELOG.md'] = changelog;
   }
+  const long = longEntries(changelogSection(current, version) ?? '');
   const branch = releasePullRequestBranch(version);
   const title = releasePullRequestTitle(version);
   const message = input.entries.length > 0 ? `docs: add the missing changelog entries of ${version}` : title;
   const commit = await github.commitToBranch(branch, head, message, files);
   const changes = scope.previousTag ? await github.compare(scope.previousTag, head) : null;
-  const body = releasePullRequestBody(config, scope, { added: input.entries.length, skipped: input.skipped, changes });
+  const body = releasePullRequestBody(config, scope, { added: input.entries.length, skipped: input.skipped, changes, long });
   const core = repositoryName(config.repository);
   return {
     status: 'branch-ready',
@@ -280,6 +332,7 @@ export async function prepareReleasePullRequest(
     branch,
     commit,
     added: input.entries.length,
+    longEntries: long,
     title,
     body,
     next: `gh pr create --repo ${core} --base ${scope.branch.name} --head ${branch} --title "${title}" --body-file <file>`,

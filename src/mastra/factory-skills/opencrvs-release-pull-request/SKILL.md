@@ -19,12 +19,7 @@ Change the repository only with `release_pull_request` and the one `gh pr create
      - `gh issue view <number> --repo opencrvs/opencrvs-core --comments`
      - `gh pr view <number> --repo opencrvs/opencrvs-core`
      - `gh pr diff <number> --repo opencrvs/opencrvs-core`, when the description does not say what changed.
-   - Write one entry, like the other entries of CHANGELOG.md:
-     - Say what changed for the people who use, configure or deploy OpenCRVS, not how the code changed. Start with the result, for example "A time field no longer fills in a time when the user leaves it empty."
-     - When a country configuration or a deployment must do something, say what, for example a command to run or a setting to change.
-     - Use short sentences in the present tense. Put the names of commands, files, settings and fields in backticks.
-     - End the entry with the link to the ticket, for example `[#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)`.
-     - Write it on one line, with no bullet.
+   - Load the `opencrvs-changelog` skill, and write one entry as it says: a bold lead, at most 60 words without the link, no details of the code, and `**Action:**` when the reader must do something. End the entry with the link to the ticket, for example `[#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)`. Write it on one line, with no bullet. The tool refuses a longer entry.
    - Choose the subsection: `Bug fixes` for a fix, `Improvements` for a new or better function, `Breaking changes` when a country configuration or a deployment must change to keep working. Never `Security`: people write the entries of security fixes. Skip a security fix with the reason "A security fix: people write its entry."
    - Skip a ticket only when it changes nothing for the people who use, configure or deploy OpenCRVS, for example a change of CI or of tests only. Give the reason. People read it in the pull request.
    - Do not guess. If you cannot find what the ticket changed, skip it with the reason "The factory could not find what changed. Write the entry on this branch."
@@ -39,4 +34,5 @@ Change the repository only with `release_pull_request` and the one `gh pr create
    - the link to the pull request;
    - each entry that you added, with its subsection;
    - each ticket that you skipped, and why;
+   - the entries of people that are longer than the limit of the `opencrvs-changelog` skill (the pull request lists them). You do not change them: the reviewers can shorten them on the branch;
    - "People review the changelog and the changes of the release in this pull request, and merge it. The merge moves the card to Waiting for go. Then move the card to Release to give the go."
