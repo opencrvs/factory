@@ -1,0 +1,232 @@
+import { changelogSection } from '../hotfix/release.ts';
+import { branchOf, compareVersions, formatVersion, highestVersion, lineOf, parseVersion, type ReleaseConfig, type Version } from './config.ts';
+import type { Milestone, MilestoneIssue, ReleaseBoardGithub } from './github.ts';
+
+/** A ticket of the milestone, and whether it is done. */
+export interface Ticket {
+  number: number;
+  title: string;
+  url: string;
+  state: 'open' | 'closed';
+  /** The Status of the ticket on each project, by the name of the project. Null when the ticket is not on the project. */
+  statuses: Record<string, string | null>;
+  pullRequests: MilestoneIssue['pullRequests'];
+  /** Closed as not planned or as a duplicate: not in the release, and it does not block it. */
+  dropped: boolean;
+  /** Its Status is the done status on every project. */
+  done: boolean;
+  /** Why it is not done, or null. */
+  problem: string | null;
+  /** The changelog section names the ticket or one of its pull requests. */
+  inChangelog: boolean;
+}
+
+export interface ChangelogCheck {
+  exists: boolean;
+  empty: boolean;
+  /** The section has a `### Security` subsection. */
+  security: boolean;
+  /** The issue and pull request numbers that the section names, but that are not tickets of the milestone or their pull requests. */
+  outsideMilestone: number[];
+  /** The entries of the section that name no issue or pull request. */
+  unlinked: string[];
+}
+
+export interface ReleaseScope {
+  version: string;
+  /** `patch` for the next patch of a line, `minor` for the first release of a new line, or null when the version is not the next one. */
+  kind: 'patch' | 'minor' | null;
+  /** The tag of the release before it on the same line, for a patch. */
+  previousTag: string | null;
+  /** The tag vX.Y.Z exists: the version is already released. */
+  released: boolean;
+  branch: { name: string; head: string | null; version: string | null };
+  milestone: Milestone | null;
+  /** The release issue of the card. It is not a ticket, also when it is in the milestone. */
+  releaseIssue: number | null;
+  tickets: Ticket[];
+  changelog: ChangelogCheck;
+  openPullRequests: Array<{ number: number; url: string; title: string; head: string }>;
+  /** The problems that block the release. */
+  problems: string[];
+  /** The things that a person must know, but that do not block the release. */
+  notes: string[];
+  /** No problems. */
+  ready: boolean;
+}
+
+/**
+ * Which kind of release a version is: the next patch after the latest
+ * release of its line, or the first release X.Y.0 of the next line. Returns
+ * a problem for any other version.
+ */
+export function releaseKind(version: Version, released: readonly Version[]): { kind: 'patch' | 'minor' | null; previousTag: string | null; problem: string | null } {
+  const text = formatVersion(version);
+  const onLine = highestVersion(released.filter(other => other.major === version.major && other.minor === version.minor));
+  if (onLine) {
+    const next = { ...onLine, patch: onLine.patch + 1 };
+    if (compareVersions(version, next) === 0) return { kind: 'patch', previousTag: `v${formatVersion(onLine)}`, problem: null };
+    return { kind: null, previousTag: `v${formatVersion(onLine)}`, problem: `The latest release of ${lineOf(version)} is ${formatVersion(onLine)}, so the next patch is ${formatVersion(next)}, not ${text}.` };
+  }
+  if (version.patch !== 0) return { kind: null, previousTag: null, problem: `${lineOf(version)} has no release yet, so its first release is ${version.major}.${version.minor}.0, not ${text}.` };
+  const highest = highestVersion(released);
+  if (!highest) return { kind: 'minor', previousTag: null, problem: null };
+  const nextMinor = { major: highest.major, minor: highest.minor + 1, patch: 0 };
+  const nextMajor = { major: highest.major + 1, minor: 0, patch: 0 };
+  if (compareVersions(version, nextMinor) === 0 || compareVersions(version, nextMajor) === 0) return { kind: 'minor', previousTag: null, problem: null };
+  return {
+    kind: null,
+    previousTag: null,
+    problem: `The highest release is ${formatVersion(highest)}, so the next new line starts with ${formatVersion(nextMinor)} or ${formatVersion(nextMajor)}, not ${text}.`,
+  };
+}
+
+/** The issue and pull request numbers that a text names: `#14690`, `.../issues/14690` or `.../pull/14513`. */
+export function referencedNumbers(text: string): number[] {
+  return [...text.matchAll(/(?:#|\/issues\/|\/pull\/)(\d{2,})\b/g)].map(match => Number(match[1]));
+}
+
+function checkTicket(config: ReleaseConfig, issue: MilestoneIssue): Omit<Ticket, 'inChangelog'> {
+  const statuses: Record<string, string | null> = {};
+  for (const project of config.projects) {
+    const item = issue.projects.find(entry => entry.owner.toLowerCase() === project.owner.toLowerCase() && entry.number === project.number);
+    statuses[project.name] = item ? (item.status ?? 'No status') : null;
+  }
+  const dropped = issue.state === 'closed' && (issue.stateReason === 'not_planned' || issue.stateReason === 'duplicate');
+  const missing = config.projects.filter(project => statuses[project.name] !== config.doneStatus);
+  const done = !dropped && missing.length === 0;
+  const problem =
+    dropped || done ? null : `not ${config.doneStatus} on every project (${config.projects.map(project => `${project.name}: ${statuses[project.name] ?? 'not on the project'}`).join(', ')})`;
+  return { number: issue.number, title: issue.title, url: issue.url, state: issue.state, statuses, pullRequests: issue.pullRequests, dropped, done, problem };
+}
+
+function checkChangelog(section: string | null, tickets: ReadonlyArray<Omit<Ticket, 'inChangelog'>>): { changelog: ChangelogCheck; named: Set<number> } {
+  if (section === null) return { changelog: { exists: false, empty: true, security: false, outsideMilestone: [], unlinked: [] }, named: new Set() };
+  const named = new Set(referencedNumbers(section));
+  const known = new Set(tickets.flatMap(ticket => [ticket.number, ...ticket.pullRequests.map(pull => pull.number)]));
+  const entries = section.split('\n').filter(line => /^\s*[-*]\s+\S/.test(line));
+  return {
+    named,
+    changelog: {
+      exists: true,
+      empty: section.trim() === '',
+      security: /^###\s+security\b/im.test(section),
+      outsideMilestone: [...named].filter(number => !known.has(number)).sort((a, b) => a - b),
+      unlinked: entries.filter(entry => referencedNumbers(entry).length === 0).map(entry => entry.trim().replace(/^[-*]\s+/, '')),
+    },
+  };
+}
+
+/**
+ * Reads what a release of `version` contains and what blocks it: the kind of
+ * the release, the branch release/X.Y.x, the tickets of the milestone X.Y.Z
+ * with their Status on each project, the changelog section `## X.Y.Z` on the
+ * branch and the open pull requests into the branch. It changes nothing.
+ *
+ * A ticket is done when its Status is the done status on every project.
+ * A ticket closed as not planned or as a duplicate is dropped: it does not
+ * block. The release issue is never a ticket.
+ *
+ * After the release (the tag exists), the kind, the branch version and the
+ * tag are not problems, so that Verify can read the tickets.
+ */
+export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithub, input: { version: string; releaseIssue: number | null }): Promise<ReleaseScope> {
+  const version = parseVersion(input.version);
+  if (!version) throw new Error(`${input.version} is not a release version X.Y.Z.`);
+  const text = formatVersion(version);
+  const branch = branchOf(version);
+  const problems: string[] = [];
+  const notes: string[] = [];
+
+  const released = await github.tagExists(`v${text}`);
+  // The version itself is not an earlier release, also when its tag exists.
+  const releasedVersions = (await github.releasedVersions()).flatMap(tag => {
+    const other = parseVersion(tag);
+    return other && compareVersions(other, version) !== 0 ? [other] : [];
+  });
+  const kind = releaseKind(version, releasedVersions);
+  if (kind.problem && !released) problems.push(kind.problem);
+
+  const head = await github.branchHead(branch);
+  let branchVersion: string | null = null;
+  if (!head) {
+    problems.push(
+      kind.kind === 'minor'
+        ? `The branch ${branch} does not exist. Cut ${branch} from develop and run init-release.yml with ${text}.`
+        : `The branch ${branch} does not exist.`,
+    );
+  } else {
+    branchVersion = readPackageVersion(await github.fileAt('package.json', head));
+    if (!released && branchVersion !== text) {
+      problems.push(
+        `package.json at the head of ${branch} has the version ${branchVersion ?? '(none)'}, not ${text}.${kind.kind === 'minor' ? ` Run init-release.yml with ${text}.` : ''}`,
+      );
+    }
+  }
+
+  const milestone = await github.milestone(text);
+  const issues = milestone ? (await github.milestoneIssues(milestone.number)).filter(issue => issue.number !== input.releaseIssue) : [];
+  if (!milestone) problems.push(`There is no milestone ${text}. The tickets of the release are the issues of the milestone ${text}.`);
+  else if (issues.length === 0) problems.push(`The milestone ${text} has no tickets.`);
+  const checked = issues.map(issue => checkTicket(config, issue));
+
+  const section = head ? changelogSectionAt(await github.fileAt('CHANGELOG.md', head), text) : null;
+  const { changelog, named } = checkChangelog(section, checked);
+  if (head && !changelog.exists) problems.push(`CHANGELOG.md at the head of ${branch} has no section "## ${text}".`);
+  else if (head && changelog.empty) problems.push(`The section "## ${text}" of CHANGELOG.md at the head of ${branch} is empty.`);
+
+  const tickets: Ticket[] = checked.map(ticket => ({
+    ...ticket,
+    inChangelog: named.has(ticket.number) || ticket.pullRequests.some(pull => named.has(pull.number)),
+  }));
+  for (const ticket of tickets) {
+    if (ticket.problem) problems.push(`#${ticket.number} ${ticket.title}: ${ticket.problem}.`);
+    if (ticket.dropped) notes.push(`#${ticket.number} ${ticket.title} was closed as not planned or as a duplicate. It is not in the release.`);
+    if (ticket.done && changelog.exists && !ticket.inChangelog) notes.push(`#${ticket.number} ${ticket.title} has no entry in the changelog section.`);
+    if (ticket.done && !ticket.pullRequests.some(pull => pull.state === 'merged' && pull.base === branch)) {
+      notes.push(`#${ticket.number} ${ticket.title} has no linked pull request that is merged into ${branch}.`);
+    }
+  }
+  if (changelog.outsideMilestone.length > 0) notes.push(`The changelog section names ${changelog.outsideMilestone.map(number => `#${number}`).join(', ')}, which are not tickets of the milestone.`);
+  for (const entry of changelog.unlinked) notes.push(`The changelog entry "${entry}" names no issue or pull request.`);
+
+  const openPullRequests = head ? await github.openPullRequestsInto(branch) : [];
+  if (openPullRequests.length > 0) notes.push(`${openPullRequests.length} pull request(s) into ${branch} are open. Their changes are not in the release.`);
+
+  return {
+    version: text,
+    kind: kind.kind,
+    previousTag: kind.previousTag,
+    released,
+    branch: { name: branch, head, version: branchVersion },
+    milestone,
+    releaseIssue: input.releaseIssue,
+    tickets,
+    changelog,
+    openPullRequests,
+    problems,
+    notes,
+    ready: problems.length === 0,
+  };
+}
+
+function changelogSectionAt(changelog: string | null, version: string): string | null {
+  return changelog === null ? null : changelogSection(changelog, version);
+}
+
+/** The version in a package.json, or null. */
+export function readPackageVersion(packageJson: string | null): string | null {
+  return readPackage(packageJson)?.version ?? null;
+}
+
+/** The fields of a package.json that the release reads, or null when it is not JSON. */
+export function readPackage(packageJson: string | null): { version: string | null; dependencies: Record<string, string> } | null {
+  if (!packageJson) return null;
+  try {
+    const data = JSON.parse(packageJson) as { version?: unknown; dependencies?: unknown };
+    const dependencies = data.dependencies && typeof data.dependencies === 'object' ? (data.dependencies as Record<string, string>) : {};
+    return { version: typeof data.version === 'string' ? data.version : null, dependencies };
+  } catch {
+    return null;
+  }
+}

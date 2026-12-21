@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+import { expectedDistTag, parseVersion, versionOfReleaseTitle, type Version } from './config.ts';
+import { readScope, referencedNumbers, releaseKind } from './scope.ts';
+import { CONFIG, doneIssue, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
+
+const v = (text: string): Version => parseVersion(text)!;
+
+describe('the release versions', () => {
+  test('reads the version from the title of a release issue', () => {
+    assert.equal(versionOfReleaseTitle('Release 2.1.5'), '2.1.5');
+    assert.equal(versionOfReleaseTitle('release v2.2.0'), '2.2.0');
+    assert.equal(versionOfReleaseTitle('Release 2.1.x'), null);
+    assert.equal(versionOfReleaseTitle('Release 2.1.5 and more'), null);
+  });
+
+  test('gives the dist-tag that publish-toolkit-to-npm.yml gives', () => {
+    const released = ['2.0.8', '2.1.4'].map(v);
+    assert.equal(expectedDistTag(v('2.1.5'), released), 'latest');
+    assert.equal(expectedDistTag(v('2.0.9'), released), 'v2.0-latest');
+    assert.equal(expectedDistTag(v('2.0.7'), released), null);
+    assert.equal(expectedDistTag(v('2.2.0'), released), 'latest');
+    assert.equal(expectedDistTag(v('1.9.0'), released), 'v1.9-latest');
+  });
+});
+
+describe('releaseKind', () => {
+  const released = ['2.0.8', '2.1.3', '2.1.4'].map(v);
+
+  test('takes the next patch of a line', () => {
+    assert.deepEqual(releaseKind(v('2.1.5'), released), { kind: 'patch', previousTag: 'v2.1.4', problem: null });
+    assert.equal(releaseKind(v('2.0.9'), released).kind, 'patch');
+  });
+
+  test('takes the first release of the next minor or major line', () => {
+    assert.equal(releaseKind(v('2.2.0'), released).kind, 'minor');
+    assert.equal(releaseKind(v('3.0.0'), released).kind, 'minor');
+  });
+
+  test('refuses any other version, and names the next one', () => {
+    assert.match(releaseKind(v('2.1.6'), released).problem ?? '', /the next patch is 2\.1\.5/);
+    assert.match(releaseKind(v('2.2.1'), released).problem ?? '', /its first release is 2\.2\.0/);
+    assert.match(releaseKind(v('2.3.0'), released).problem ?? '', /2\.2\.0 or 3\.0\.0/);
+  });
+});
+
+describe('referencedNumbers', () => {
+  test('finds issue and pull request numbers in a changelog entry', () => {
+    assert.deepEqual(referencedNumbers('- Fix. [#14690](https://github.com/o/r/issues/14690) and https://github.com/o/r/pull/14513'), [14690, 14690, 14513]);
+    assert.deepEqual(referencedNumbers('- Add an alert.'), []);
+  });
+});
+
+describe('readScope', () => {
+  test('reads a ready patch release, and leaves the release issue out of the tickets', async () => {
+    const scope = await readScope(CONFIG, new FakeReleaseCore(), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(scope.kind, 'patch');
+    assert.equal(scope.previousTag, 'v2.1.4');
+    assert.equal(scope.released, false);
+    assert.deepEqual(scope.branch, { name: 'release/2.1.x', head: 'sha-21x', version: '2.1.5' });
+    assert.deepEqual(
+      scope.tickets.map(ticket => [ticket.number, ticket.done, ticket.inChangelog]),
+      [
+        [14690, true, true],
+        // Its pull request #14513 is in the changelog.
+        [14342, true, true],
+      ],
+    );
+    assert.deepEqual(scope.problems, []);
+    assert.equal(scope.ready, true);
+    assert.deepEqual(scope.changelog.outsideMilestone, [14620]);
+    assert.deepEqual(scope.changelog.unlinked, ['Add an alert when a server needs a restart.']);
+    assert.ok(scope.notes.some(note => note.includes('#14620')));
+    assert.ok(scope.notes.some(note => note.includes('#14690') && note.includes('no linked pull request')));
+  });
+
+  test('blocks a ticket that is not Completed on both projects, and names both statuses', async () => {
+    const github = new FakeReleaseCore();
+    github.issues.set(92, [
+      doneIssue(14690),
+      doneIssue(14548, { projects: [{ owner: 'opencrvs', number: 4, status: 'Ready for QA' }, { owner: 'opencrvs', number: 14, status: 'Ready to build' }] }),
+      doneIssue(14665, { projects: [{ owner: 'opencrvs', number: 4, status: 'Completed' }] }),
+    ]);
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(scope.ready, false);
+    assert.deepEqual(
+      scope.tickets.map(ticket => [ticket.number, ticket.done]),
+      [
+        [14690, true],
+        [14548, false],
+        [14665, false],
+      ],
+    );
+    assert.ok(scope.problems.some(problem => problem.includes('#14548') && problem.includes('IET: Ready to build, Core: Ready for QA')));
+    assert.ok(scope.problems.some(problem => problem.includes('#14665') && problem.includes('IET: not on the project')));
+  });
+
+  test('does not block a ticket that was closed as not planned', async () => {
+    const github = new FakeReleaseCore();
+    github.issues.set(92, [doneIssue(14690), doneIssue(14100, { state: 'closed', stateReason: 'not_planned', projects: [] })]);
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: null });
+    assert.deepEqual(scope.problems, []);
+    assert.equal(scope.tickets.find(ticket => ticket.number === 14100)?.dropped, true);
+  });
+
+  test('blocks a wrong version, a missing milestone and a missing changelog section', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:package.json', JSON.stringify({ version: '2.1.6' }));
+    github.files.set('sha-21x:CHANGELOG.md', '## 2.1.4\n\n- Old.\n');
+    github.milestones = [];
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: null });
+    assert.deepEqual(scope.problems, [
+      'package.json at the head of release/2.1.x has the version 2.1.6, not 2.1.5.',
+      'There is no milestone 2.1.5. The tickets of the release are the issues of the milestone 2.1.5.',
+      'CHANGELOG.md at the head of release/2.1.x has no section "## 2.1.5".',
+    ]);
+  });
+
+  test('tells how to start a new line when its branch does not exist', async () => {
+    const scope = await readScope(CONFIG, new FakeReleaseCore(), { version: '2.2.0', releaseIssue: null });
+    assert.equal(scope.kind, 'minor');
+    assert.ok(scope.problems.includes('The branch release/2.2.x does not exist. Cut release/2.2.x from develop and run init-release.yml with 2.2.0.'));
+  });
+
+  test('after the release, the tag and the next version on the branch are not problems', async () => {
+    const github = new FakeReleaseCore();
+    github.tags.add('v2.1.5');
+    github.files.set('sha-21x:package.json', JSON.stringify({ version: '2.1.6' }));
+    github.files.set('sha-21x:CHANGELOG.md', ['## 2.1.6', '', '## 2.1.5', '', '- Fix. #14690', ''].join('\n'));
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(scope.released, true);
+    assert.equal(scope.kind, 'patch');
+    assert.deepEqual(scope.problems, []);
+  });
+});

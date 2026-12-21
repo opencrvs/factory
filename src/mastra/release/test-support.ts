@@ -1,0 +1,177 @@
+import { RELEASE_CONFIG } from './config.ts';
+import type { DispatchResult, Milestone, MilestoneIssue, NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
+
+export const CONFIG = RELEASE_CONFIG;
+
+export const CHANGELOG_215 = [
+  '# Changelog',
+  '',
+  '## 2.1.5',
+  '',
+  '### Bug fixes',
+  '',
+  '- Time field fills in 01:00. [#14690](https://github.com/opencrvs/opencrvs-core/issues/14690)',
+  '- Upgrade from 2.0 to 2.1. [#14513](https://github.com/opencrvs/opencrvs-core/pull/14513)',
+  '- Add an alert when a server needs a restart.',
+  '- Faster record tab. #14620',
+  '',
+  '## 2.1.4',
+  '',
+  '- Old.',
+  '',
+].join('\n');
+
+/** An issue of the milestone that is Completed on both projects. */
+export function doneIssue(number: number, overrides: Partial<MilestoneIssue> = {}): MilestoneIssue {
+  return {
+    number,
+    title: `Ticket ${number}`,
+    url: `https://github.com/opencrvs/opencrvs-core/issues/${number}`,
+    state: 'open',
+    stateReason: null,
+    projects: [
+      { owner: 'opencrvs', number: 14, status: 'Completed' },
+      { owner: 'opencrvs', number: 4, status: 'Completed' },
+    ],
+    pullRequests: [],
+    ...overrides,
+  };
+}
+
+/** The issue "Release 2.1.5". It is in the milestone, like #14804. */
+export const RELEASE_ISSUE = 14804;
+
+/**
+ * A fake of opencrvs-core on the day of a 2.1.5 release: release/2.1.x is at
+ * 2.1.5 and pins the toolkit 2.1.5, v2.1.4 is the latest tag, the draft release
+ * v2.1.5 exists, and the milestone 2.1.5 has two done tickets and the release
+ * issue. It records each call that changes something.
+ */
+export class FakeReleaseCore implements ReleaseBoardGithub {
+  branches = new Map<string, string>([['release/2.1.x', 'sha-21x']]);
+  files = new Map<string, string>([
+    ['sha-21x:package.json', JSON.stringify({ name: 'opencrvs', version: '2.1.5' })],
+    ['sha-21x:CHANGELOG.md', CHANGELOG_215],
+    ['sha-21x:packages/toolkit/package.json', JSON.stringify({ name: '@opencrvs/toolkit', version: '2.1.5' })],
+    ['sha-21x:packages/countryconfig-template/package.json', JSON.stringify({ version: '2.1.5', dependencies: { '@opencrvs/toolkit': '2.1.5' } })],
+  ]);
+  tags = new Set(['v2.0.8', 'v2.1.3', 'v2.1.4', 'v2.2.0-beta']);
+  drafts = new Map<string, { id: number; name: string }>([['v2.1.5', { id: 15, name: 'OpenCRVS - v2.1.5' }]]);
+  releases = new Map<string, { url: string; body: string }>();
+  openPulls = new Map<string, Array<{ number: number; url: string; title: string; head: string }>>();
+  milestones: Milestone[] = [{ number: 92, title: '2.1.5', url: 'https://github.com/opencrvs/opencrvs-core/milestone/92', state: 'open' }];
+  issues = new Map<number, MilestoneIssue[]>([
+    [
+      92,
+      [
+        doneIssue(14690),
+        doneIssue(14342, { pullRequests: [{ number: 14513, url: 'https://github.com/opencrvs/opencrvs-core/pull/14513', state: 'merged', base: 'release/2.1.x' }] }),
+        doneIssue(RELEASE_ISSUE, { title: 'Release 2.1.5', projects: [{ owner: 'opencrvs', number: 4, status: 'Triage' }] }),
+      ],
+    ],
+  ]);
+  milestonePulls = new Map<number, Array<{ number: number; url: string }>>();
+  comments = new Map<number, string[]>();
+  runs: WorkflowRun[] = [];
+  jobs = new Map<number, Array<{ name: string; url: string }>>();
+  pinCommits: Array<{ sha: string; message: string }> = [];
+  dispatch: DispatchResult = { ok: true };
+  calls: string[] = [];
+
+  async branchHead(branch: string) {
+    return this.branches.get(branch) ?? null;
+  }
+  async fileAt(path: string, ref: string) {
+    return this.files.get(`${ref}:${path}`) ?? null;
+  }
+  async releasedVersions() {
+    return [...this.tags].map(tag => /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1]).filter((version): version is string => Boolean(version));
+  }
+  async tagExists(tag: string) {
+    return this.tags.has(tag);
+  }
+  async draftRelease(tag: string) {
+    return this.drafts.get(tag) ?? null;
+  }
+  async publishedRelease(tag: string) {
+    return this.releases.get(tag) ?? null;
+  }
+  async openPullRequestsInto(base: string) {
+    return this.openPulls.get(base) ?? [];
+  }
+  async createTag(tag: string, sha: string) {
+    this.calls.push(`tag ${tag} ${sha}`);
+    this.tags.add(tag);
+  }
+  published: Array<{ id: number; tag: string; name: string; body: string; latest: boolean }> = [];
+  async publishRelease(id: number, release: { tag: string; name: string; body: string; latest: boolean }) {
+    this.calls.push(`publish ${id}`);
+    this.published.push({ id, ...release });
+    const url = `https://github.com/opencrvs/opencrvs-core/releases/tag/${release.tag}`;
+    this.releases.set(release.tag, { url, body: release.body });
+    this.drafts.delete(release.tag);
+    return { url };
+  }
+  async milestone(version: string) {
+    return this.milestones.find(milestone => milestone.title === version || milestone.title === `v${version}`) ?? null;
+  }
+  async milestoneIssues(milestone: number) {
+    return this.issues.get(milestone) ?? [];
+  }
+  async milestoneOpenPullRequests(milestone: number) {
+    return this.milestonePulls.get(milestone) ?? [];
+  }
+  async factoryComments(issue: number) {
+    return this.comments.get(issue) ?? [];
+  }
+  async comment(issue: number, body: string) {
+    this.calls.push(`comment #${issue}`);
+    this.comments.set(issue, [...(this.comments.get(issue) ?? []), body]);
+  }
+  async closeIssue(issue: number) {
+    this.calls.push(`close #${issue}`);
+    for (const list of this.issues.values()) {
+      const found = list.find(entry => entry.number === issue);
+      if (found) {
+        found.state = 'closed';
+        found.stateReason = 'completed';
+      }
+    }
+  }
+  async closeMilestone(number: number) {
+    this.calls.push(`close milestone ${number}`);
+    const found = this.milestones.find(milestone => milestone.number === number);
+    if (found) found.state = 'closed';
+  }
+  async workflowRuns() {
+    return this.runs;
+  }
+  async failedJobs(runId: number) {
+    return this.jobs.get(runId) ?? [];
+  }
+  async dispatchWorkflow(workflow: string, ref: string, inputs: Record<string, string>) {
+    this.calls.push(`dispatch ${workflow} ${ref} ${JSON.stringify(inputs)}`);
+    return this.dispatch;
+  }
+  async commitsTouching() {
+    return this.pinCommits;
+  }
+}
+
+/** A fake npm registry. By default the three packages are on npm at 2.1.4 and 2.1.5. */
+export class FakeNpm implements NpmRegistry {
+  packages = new Map<string, { versions: string[]; distTags: Record<string, string> }>(
+    ['@opencrvs/toolkit', '@opencrvs/create-countryconfig', '@opencrvs/mosip'].map(name => [name, { versions: ['2.0.8', '2.1.4', '2.1.5'], distTags: { latest: '2.1.5', 'v2.0-latest': '2.0.8' } }]),
+  );
+  async packageInfo(name: string) {
+    return this.packages.get(name) ?? null;
+  }
+  /** The toolkit 2.1.5 is not on npm yet. */
+  withoutRelease(): this {
+    for (const info of this.packages.values()) {
+      info.versions = info.versions.filter(version => version !== '2.1.5');
+      info.distTags = { ...info.distTags, latest: '2.1.4' };
+    }
+    return this;
+  }
+}

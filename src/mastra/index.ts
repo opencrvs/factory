@@ -28,6 +28,7 @@ import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from 
 import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL } from './boards/automations';
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard } from './boards/hotfix';
 import { mainBoard } from './boards/main';
+import { RELEASE_BOARD_KEY, RELEASE_PHASES, releaseBoard } from './boards/release';
 import { githubAppE2EPods } from './e2e-pods/github';
 import { E2EPodsIntegration } from './e2e-pods/integration';
 import { parseE2EPodsConfig } from './e2e-pods/job';
@@ -53,6 +54,9 @@ import { parseSecurityProject, securityStatusSteps } from './hotfix/project-stat
 import { issueRefOf, readSecurityStatus, type SecuritySites } from './hotfix/security';
 import { readHotfixStatus } from './hotfix/status';
 import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from './issue-status';
+import { RELEASE_CONFIG } from './release/config';
+import { githubAppRelease, npmRegistry } from './release/github';
+import { ReleaseIntegration } from './release/integration';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -421,6 +425,18 @@ export const factory = new MastraFactory({
     // The agent tools of the hotfix board: check an issue, read the status
     // of its pull requests, skip a target, and release a line (see hotfix/).
     ...hotfixIntegrations(),
+    // The agent tools of the release board: read the scope of a release,
+    // publish the toolkit, and release a version, which also closes the
+    // tickets and the milestone of the version (see release/).
+    new ReleaseIntegration({
+      config: RELEASE_CONFIG,
+      github: githubAppRelease(github, RELEASE_CONFIG.repository, factoryAppLogin),
+      docs: githubAppDocs(github, RELEASE_CONFIG.documentationRepository),
+      npm: npmRegistry(),
+      boardKey: RELEASE_BOARD_KEY,
+      phases: { release: RELEASE_PHASES.release },
+      cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
+    }),
     // Test pods and read access to the E2E environment for the agents (see e2e-pods/).
     ...e2ePodsIntegrations(),
     // Each pull request that an agent opens gets "🔒 Keep e2e". With this
@@ -450,12 +466,14 @@ export const factory = new MastraFactory({
 const preparedArgs = await factory.prepare();
 
 // The Main board for the issues of people, the Automations board for the
-// issues of the automated inputs, and the Hotfix board when its configuration
-// is correct (see boards/). Each start writes them into every project, so
-// edits to them in the Factory UI are lost at the next start. Factory refuses
-// a board that removes a phase while a card is in it. Then the project keeps
-// its stored board, and the server still starts.
-for (const board of [mainBoard(), automationsBoard(), ...(hotfixConfig && hotfixReady ? [hotfixBoard(runningHotfixConfig(hotfixConfig))] : [])]) {
+// issues of the automated inputs, the Release board for the releases of
+// opencrvs-core, and the Hotfix board when its configuration is correct (see
+// boards/). Each start writes them into every project, so edits to them in the
+// Factory UI are lost at the next start. Factory refuses a board that removes a
+// phase while a card is in it. Then the project keeps its stored board, and the
+// server still starts.
+const boards = [mainBoard(), automationsBoard(), releaseBoard(RELEASE_CONFIG), ...(hotfixConfig && hotfixReady ? [hotfixBoard(runningHotfixConfig(hotfixConfig))] : [])];
+for (const board of boards) {
   try {
     await factory.upsertBoard(board, { projects: 'all' });
   } catch (error) {

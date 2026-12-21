@@ -4,8 +4,8 @@ import type { RepositoryRef } from './config.ts';
 import type { DocsGithub, ReleaseGithub } from './release.ts';
 import type { HotfixPullRequest, StatusGithub } from './status.ts';
 
-type App = Pick<GithubIntegration, 'getAppOctokit' | 'getInstallationOctokit'>;
-type Octokit = Awaited<ReturnType<App['getInstallationOctokit']>>;
+export type App = Pick<GithubIntegration, 'getAppOctokit' | 'getInstallationOctokit'>;
+export type Octokit = Awaited<ReturnType<App['getInstallationOctokit']>>;
 
 /**
  * The result of a linked branch. GitHub links a pull request to an issue
@@ -74,13 +74,14 @@ interface LinkedBranchData {
   } | null;
 }
 
-function notFound(error: unknown): boolean {
+/** True when GitHub answered that the thing does not exist. */
+export function notFound(error: unknown): boolean {
   const status = (error as { status?: number }).status;
   return status === 404 || status === 410;
 }
 
 /** A new installation client each time: an installation token expires after one hour. */
-function clientFor(app: App, owner: string): () => Promise<Octokit> {
+export function clientFor(app: App, owner: string): () => Promise<Octokit> {
   return async () => {
     const { data } = await app.getAppOctokit().rest.apps.getOrgInstallation({ org: owner });
     return app.getInstallationOctokit(data.id);
@@ -261,7 +262,7 @@ export function githubAppHotfix(app: App, repository: RepositoryRef, appLogin: s
   };
 }
 
-async function readFile(octokit: Octokit, repo: { owner: string; repo: string }, path: string, ref: string): Promise<{ text: string; sha: string } | null> {
+export async function readFile(octokit: Octokit, repo: { owner: string; repo: string }, path: string, ref: string): Promise<{ text: string; sha: string } | null> {
   try {
     const { data } = await octokit.rest.repos.getContent({ ...repo, path, ref });
     if (Array.isArray(data) || data.type !== 'file' || !('content' in data)) return null;

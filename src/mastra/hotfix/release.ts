@@ -146,7 +146,7 @@ function demoteHeadings(notes: string): string {
 }
 
 /** The section of a patch release in the release notes. */
-export function patchNotesBlock(config: HotfixConfig, version: string, notes: string): string {
+export function patchNotesBlock(config: Pick<HotfixConfig, 'repository'>, version: string, notes: string): string {
   const { owner, repo } = config.repository;
   const link = `https://github.com/${owner}/${repo}/blob/v${version}/CHANGELOG.md#${changelogAnchor(version)}`;
   return [`#### v${version}`, '', demoteHeadings(notes), '', `**Core changelog:** [**${link}**](${link})`, ''].join('\n');
@@ -193,9 +193,11 @@ export type ReleaseNotesResult = { status: 'opened' | 'updated'; url: string; fi
  * skips a file that already has the patch, and opens no second pull request.
  */
 export async function openReleaseNotesPullRequest(
-  config: HotfixConfig,
+  config: Pick<HotfixConfig, 'repository' | 'documentationRepository'>,
   docs: DocsGithub,
   release: { version: string; notes: string },
+  /** Where the release came from, for the description of the pull request. */
+  origin = 'when a person released the patch from the hotfix board',
 ): Promise<ReleaseNotesResult> {
   try {
     const base = await docs.defaultBranch();
@@ -228,12 +230,12 @@ export async function openReleaseNotesPullRequest(
       head: branch,
       base,
       body: [
-        `Adds the release notes of the patch release [v${release.version}](https://github.com/${coreOwner}/${coreRepo}/releases/tag/v${release.version}) from the section "${release.version}" of CHANGELOG.md.`,
+        `Adds the release notes of the release [v${release.version}](https://github.com/${coreOwner}/${coreRepo}/releases/tag/v${release.version}) from the section "${release.version}" of CHANGELOG.md.`,
         '',
         'Files:',
         ...files.map(file => `- \`${file}\``),
         '',
-        'The factory opened this pull request when a person released the patch from the hotfix board. A person reviews and merges it.',
+        `The factory opened this pull request ${origin}. A person reviews and merges it.`,
       ].join('\n'),
     });
     return { status: 'opened', url: created.url, files };
