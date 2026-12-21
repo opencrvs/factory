@@ -69,6 +69,20 @@ Building:
 4. The diff becomes public at the disclosure. So the `CHANGELOG.md` entry and the code comments follow the rules of "Security issues" above: they do not describe the vulnerability or say where the problem is. Write neutral commit messages too, as a second safety, although the disclosure replaces them. When countries must change or deploy something, add one sentence to the entry that says so, without the route, the file or the input that is vulnerable. For example: "Countries must also apply the change of this release to their country configuration. The security advisory gives the details."
 5. For a change in a patch repository: use its checkout at the workspace root, or clone it there (`git clone https://github.com/<owner>/<repo>.git`). Make a local branch from `origin/<base>`, commit the change with a neutral message, and call `hotfix_save_patch` with the output of `git format-patch --stdout origin/<base>..HEAD`. Never push it. The factory keeps it on the security issue and opens its pull request at the disclosure.
 
+### E2E with a change in opencrvs-testland
+
+On a line where opencrvs-core has no `packages/testland`, for example 2.0.x, the E2E of the embargo pull request deploys the country config from the public repository `opencrvs/opencrvs-testland`. When the fix also needs a change there, the E2E fails until it uses that change. The change is a patch (step 5 above). Never push it to opencrvs-testland, not even to a branch that you delete later: GitHub keeps a pushed commit, and anyone can open it by its SHA.
+
+The sandbox cannot build images, and this card cannot push to the public repository `opencrvs/e2e`. So when the E2E fails only because it does not have the patch:
+
+1. Check that the patch does not change the specs. This way works only for a change in the country config: the E2E still takes the specs from the public commit of opencrvs-testland.
+2. Report the outcome that goes to a person (`needs-person`). Give the person these steps:
+   1. Apply the patch to `origin/<base>` of opencrvs-testland and commit it locally. Export the commit to an empty folder with `git archive <commit> | tar -x -C <folder>`.
+   2. Build two images from the folder, each with the label `org.opencontainers.image.source=https://github.com/opencrvs/opencrvs-embargo`: `Dockerfile` as `ghcr.io/opencrvs/security/opencrvs-testland:<sha7>`, and `Dockerfile.assets` as `ghcr.io/opencrvs/security/opencrvs-testland:<sha7>-assets`. The chart uses both. Push them with a token that has the scope `write:packages`, and check that the package is private.
+   3. In `opencrvs/e2e`, make a branch from the e2e branch of the line, for example `release/2.0.x`. Give it the name of the head of the embargo pull request (`<head>`): the embargo workflow uses the e2e branch that has the name of its pull request branch. On this branch, set the default of the input `countryconfig-image` in `.github/workflows/deploy-and-e2e.yml` to the first image of step 2. The e2e repository is public, so make no other change on the branch.
+   4. Run the workflow "Deploy PR to feature environment" of the embargo pull request again, with all its jobs. A re-run of only the failed jobs runs only `listen-e2e`, and it reads the old E2E run. A manual start of the workflow has no pull request branch, so it uses the e2e branch `develop`.
+   5. At the disclosure, delete the e2e branch and the private image tags.
+
 ### Sync pull request
 
 The merge command of `merge-needed` can stop with conflicts. Then never push the merge to the embargo branch: a person reviews the resolution first.
