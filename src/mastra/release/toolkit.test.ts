@@ -87,6 +87,20 @@ describe('publishToolkit', () => {
     assert.match(result.message, /Actions: write/);
   });
 
+  test('starts nothing until people merged the release pull request, and nothing after a change that they did not review', async () => {
+    const github = new FakeReleaseCore();
+    github.pulls.set('release-pr/2.1.5→release/2.1.x', [{ number: 14901, url: 'https://github.com/opencrvs/opencrvs-core/pull/14901', state: 'open', mergeCommit: null }]);
+    const open = await publishToolkit(CONFIG, { github, npm: new FakeNpm().withoutRelease() }, '2.1.5');
+    assert.equal(open.status, 'stopped');
+    assert.match(open.message, /#14901/);
+    github.pulls.set('release-pr/2.1.5→release/2.1.x', [{ number: 14900, url: 'https://github.com/opencrvs/opencrvs-core/pull/14900', state: 'merged', mergeCommit: 'sha-merge' }]);
+    github.comparisons.set('sha-merge...sha-21x', { status: 'ahead', aheadBy: 1, commits: [], files: ['CHANGELOG.md'] });
+    const changed = await publishToolkit(CONFIG, { github, npm: new FakeNpm().withoutRelease() }, '2.1.5');
+    assert.equal(changed.status, 'stopped');
+    assert.match(changed.message, /changed after the release pull request #14900 merged \(CHANGELOG\.md\)/);
+    assert.deepEqual(github.calls, []);
+  });
+
   test('stops when the branch is not at the version', async () => {
     const github = beforePublish();
     github.files.set('sha-21x:package.json', JSON.stringify({ version: '2.1.4' }));

@@ -26,7 +26,7 @@ describe('the release board', () => {
     assert.equal(board.name, 'Release');
     assert.deepEqual(
       board.phases.map(({ key }) => key),
-      ['backlog', 'prepare', 'waiting-for-go', 'release', 'verify', 'follow-up', 'needs-person', 'done', 'canceled'],
+      ['backlog', 'prepare', 'release-pr', 'waiting-for-review', 'waiting-for-go', 'release', 'verify', 'follow-up', 'needs-person', 'done', 'canceled'],
     );
     assert.equal(board.phases[0]?.kind, 'resting');
     assert.equal(board.phases[0]?.name, 'Intake');
@@ -39,7 +39,7 @@ describe('the release board', () => {
     const working = board.phases.filter(({ kind }) => kind === 'working');
     assert.deepEqual(
       working.map(({ key }) => key),
-      ['prepare', 'release', 'verify'],
+      ['prepare', 'release-pr', 'release', 'verify'],
     );
     for (const { key, runner, tools } of working) {
       assert.equal(runner?.context, 'release', key);
@@ -48,7 +48,7 @@ describe('the release board', () => {
   });
 
   test('starts the agent phases on their own, and only a person moves a card to Release', () => {
-    for (const key of ['prepare', 'release', 'verify']) assert.equal(phase(key).autoStart, true, key);
+    for (const key of ['prepare', 'release-pr', 'release', 'verify']) assert.equal(phase(key).autoStart, true, key);
     const intoRelease = board.phases.filter(({ nextPhases }) => nextPhases?.includes('release')).map(({ key }) => key);
     assert.deepEqual(intoRelease, ['waiting-for-go', 'needs-person']);
     for (const { key, outcomes } of board.phases) assert.ok(!(outcomes ?? []).some(outcome => outcome.to === 'release'), `${key} has an outcome into Release`);
@@ -62,7 +62,11 @@ describe('the release board', () => {
     }
     assert.deepEqual(
       phase('prepare').outcomes?.map(({ key, to }) => `${key} → ${to}`),
-      ['ready → waiting-for-go', 'blocked → needs-person', 'rest → backlog'],
+      ['ready → release-pr', 'blocked → needs-person', 'rest → backlog'],
+    );
+    assert.deepEqual(
+      phase('release-pr').outcomes?.map(({ key, to }) => `${key} → ${to}`),
+      ['opened → waiting-for-review', 'reviewed → waiting-for-go', 'blocked → needs-person'],
     );
     assert.deepEqual(
       phase('release').outcomes?.map(({ key, to }) => `${key} → ${to}`),
@@ -72,6 +76,12 @@ describe('the release board', () => {
       phase('verify').outcomes?.map(({ key, to }) => `${key} → ${to}`),
       ['verified → follow-up', 'failed → needs-person'],
     );
+  });
+
+  test('reaches Waiting for go only through the release pull request', () => {
+    const intoGo = board.phases.filter(({ nextPhases }) => nextPhases?.includes('waiting-for-go')).map(({ key }) => key);
+    assert.deepEqual(intoGo, ['release-pr', 'waiting-for-review', 'needs-person']);
+    assert.ok(!phase('prepare').nextPhases?.includes('waiting-for-go'));
   });
 
   test('keeps the stage instructions within the limit of Factory, says never to merge, and runs skills that exist', () => {

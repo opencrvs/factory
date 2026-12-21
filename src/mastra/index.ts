@@ -57,6 +57,7 @@ import { githubAppIssueStatus, IssueStatusIntegration, parseProjectRef } from '.
 import { RELEASE_CONFIG } from './release/config';
 import { githubAppRelease, npmRegistry } from './release/github';
 import { ReleaseIntegration } from './release/integration';
+import { releaseGithubRules } from './release/rules';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -194,8 +195,16 @@ const github = new GithubIntegration({
   // A hotfix card has an original pull request and forward-merge pull
   // requests, and a security card also the public pull requests of its
   // disclosure. These rules move it when they merge or close (see
-  // hotfix/rules.ts). The cards of the other boards keep Factory's rules.
-  ...(hotfixRules ? { rules: hotfixGithubRules(hotfixRules) } : {}),
+  // hotfix/rules.ts). A release card has its release pull request: the rules
+  // attach it to the card and move the card when it merges or closes (see
+  // release/rules.ts). The cards of the other boards keep Factory's rules.
+  rules: releaseGithubRules(
+    {
+      boardKey: RELEASE_BOARD_KEY,
+      phases: { waitingForReview: RELEASE_PHASES.waitingForReview, waitingForGo: RELEASE_PHASES.waitingForGo, needsPerson: RELEASE_PHASES.needsPerson },
+    },
+    hotfixRules ? hotfixGithubRules(hotfixRules) : {},
+  ),
 });
 
 const hotfixGithub: HotfixGithub | null = hotfixConfig ? githubAppHotfix(github, hotfixConfig.repository, factoryAppLogin) : null;
@@ -426,15 +435,16 @@ export const factory = new MastraFactory({
     // of its pull requests, skip a target, and release a line (see hotfix/).
     ...hotfixIntegrations(),
     // The agent tools of the release board: read the scope of a release,
-    // publish the toolkit, and release a version, which also closes the
-    // tickets and the milestone of the version (see release/).
+    // prepare the release pull request, publish the toolkit, and release a
+    // version, which also closes the tickets and the milestone of the version
+    // (see release/).
     new ReleaseIntegration({
       config: RELEASE_CONFIG,
       github: githubAppRelease(github, RELEASE_CONFIG.repository, factoryAppLogin),
       docs: githubAppDocs(github, RELEASE_CONFIG.documentationRepository),
       npm: npmRegistry(),
       boardKey: RELEASE_BOARD_KEY,
-      phases: { release: RELEASE_PHASES.release },
+      phases: { release: RELEASE_PHASES.release, releasePullRequest: RELEASE_PHASES.releasePullRequest },
       cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
     }),
     // Test pods and read access to the E2E environment for the agents (see e2e-pods/).

@@ -119,15 +119,19 @@ const ORIGIN = 'when a person released it from the release board';
  * Releases a version from the release board:
  * 1. checks again what Prepare checked (release_scope): the kind, the branch
  *    version, the tickets of the milestone and the changelog section,
- * 2. checks that the toolkit is on npm and that countryconfig-template at the
+ * 2. checks that people merged the release pull request and that the branch
+ *    did not change after it except for the pin of the toolkit, so that the
+ *    tag goes on what people reviewed, and that the changelog section is not
+ *    empty,
+ * 3. checks that the toolkit is on npm and that countryconfig-template at the
  *    head of the branch pins it, and that the draft release vX.Y.Z exists,
- * 3. asks for a confirmation when pull requests into the branch are open,
- * 4. makes the tag on the head of release/X.Y.x and publishes the draft
+ * 4. asks for a confirmation when pull requests into the branch are open,
+ * 5. makes the tag on the head of release/X.Y.x and publishes the draft
  *    release with the changelog section as its notes,
- * 5. closes the tickets of the milestone and the milestone,
- * 6. opens the release notes pull request in the documentation repository.
+ * 6. closes the tickets of the milestone and the milestone,
+ * 7. opens the release notes pull request in the documentation repository.
  *
- * When the release is already published, it does only steps 5 and 6, so a
+ * When the release is already published, it does only steps 6 and 7, so a
  * second call finishes what a first call did not. It never merges a pull
  * request. init-release.yml starts the next patch when the release is
  * published.
@@ -162,6 +166,8 @@ export async function publishVersion(
   const scope: ReleaseScope = await readScope(config, github, { version: text, releaseIssue: input.releaseIssue });
   const problems = [...scope.problems];
   if (scope.released) problems.push(`The tag ${tag} exists, but its release is not published. A person checks the tag and the draft release.`);
+  if (!scope.released && !scope.releasePullRequest.reviewed) problems.push(scope.releasePullRequest.problem ?? 'People did not merge the release pull request.');
+  if (scope.changelog.exists && scope.changelog.empty) problems.push(`The section "## ${text}" of CHANGELOG.md at the head of ${scope.branch.name} is empty.`);
   const toolkit: ToolkitStatus = await readToolkitStatus(config, clients, text);
   if (toolkit.state !== 'published') problems.push(`The toolkit ${text} is not published and pinned yet (${toolkit.state}). ${toolkit.next}`);
   if (toolkit.head && scope.branch.head && toolkit.head !== scope.branch.head) problems.push(`The head of ${branchOf(version)} moved during the checks. Call release_publish again.`);

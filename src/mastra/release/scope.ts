@@ -1,6 +1,7 @@
 import { changelogSection } from '../hotfix/release.ts';
-import { branchOf, compareVersions, formatVersion, highestVersion, lineOf, parseVersion, type ReleaseConfig, type Version } from './config.ts';
+import { branchOf, compareVersions, formatVersion, highestVersion, lineOf, parseVersion, releasePullRequestBranch, type ReleaseConfig, type Version } from './config.ts';
 import type { Milestone, MilestoneIssue, ReleaseBoardGithub } from './github.ts';
+import { readReleasePullRequest, type ReleasePullRequestState } from './review.ts';
 
 /** A ticket of the milestone, and whether it is done. */
 export interface Ticket {
@@ -46,7 +47,10 @@ export interface ReleaseScope {
   releaseIssue: number | null;
   tickets: Ticket[];
   changelog: ChangelogCheck;
+  /** The open pull requests into the branch, other than the release pull request. */
   openPullRequests: Array<{ number: number; url: string; title: string; head: string }>;
+  /** The release pull request, in which people review the changelog and the changes before the go. Not reviewed yet is not a problem of the scope: Release checks it. */
+  releasePullRequest: ReleasePullRequestState;
   /** The problems that block the release. */
   problems: string[];
   /** The things that a person must know, but that do not block the release. */
@@ -121,7 +125,11 @@ function checkChangelog(section: string | null, tickets: ReadonlyArray<Omit<Tick
  * Reads what a release of `version` contains and what blocks it: the kind of
  * the release, the branch release/X.Y.x, the tickets of the milestone X.Y.Z
  * with their Status on each project, the changelog section `## X.Y.Z` on the
- * branch and the open pull requests into the branch. It changes nothing.
+ * branch, the open pull requests into the branch and the release pull
+ * request. It changes nothing.
+ *
+ * An empty changelog section and a done ticket with no entry do not block:
+ * the release pull request adds the entries, and people review them.
  *
  * A ticket is done when its Status is the done status on every project.
  * A ticket closed as not planned or as a duplicate is dropped: it does not
@@ -172,8 +180,8 @@ export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithu
 
   const section = head ? changelogSectionAt(await github.fileAt('CHANGELOG.md', head), text) : null;
   const { changelog, named } = checkChangelog(section, checked);
-  if (head && !changelog.exists) problems.push(`CHANGELOG.md at the head of ${branch} has no section "## ${text}".`);
-  else if (head && changelog.empty) problems.push(`The section "## ${text}" of CHANGELOG.md at the head of ${branch} is empty.`);
+  if (head && !changelog.exists) problems.push(`CHANGELOG.md at the head of ${branch} has no section "## ${text}". init-release.yml adds it when it starts the release.`);
+  else if (head && changelog.empty) notes.push(`The section "## ${text}" of CHANGELOG.md at the head of ${branch} is empty. The release pull request adds the entries.`);
 
   const tickets: Ticket[] = checked.map(ticket => ({
     ...ticket,
@@ -182,7 +190,7 @@ export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithu
   for (const ticket of tickets) {
     if (ticket.problem) problems.push(`#${ticket.number} ${ticket.title}: ${ticket.problem}.`);
     if (ticket.dropped) notes.push(`#${ticket.number} ${ticket.title} was closed as not planned or as a duplicate. It is not in the release.`);
-    if (ticket.done && changelog.exists && !ticket.inChangelog) notes.push(`#${ticket.number} ${ticket.title} has no entry in the changelog section.`);
+    if (ticket.done && changelog.exists && !ticket.inChangelog) notes.push(`#${ticket.number} ${ticket.title} has no entry in the changelog section. The release pull request adds one.`);
     if (ticket.done && !ticket.pullRequests.some(pull => pull.state === 'merged' && pull.base === branch)) {
       notes.push(`#${ticket.number} ${ticket.title} has no linked pull request that is merged into ${branch}.`);
     }
@@ -190,7 +198,8 @@ export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithu
   if (changelog.outsideMilestone.length > 0) notes.push(`The changelog section names ${changelog.outsideMilestone.map(number => `#${number}`).join(', ')}, which are not tickets of the milestone.`);
   for (const entry of changelog.unlinked) notes.push(`The changelog entry "${entry}" names no issue or pull request.`);
 
-  const openPullRequests = head ? await github.openPullRequestsInto(branch) : [];
+  const releasePullRequest = await readReleasePullRequest(config, github, text, head);
+  const openPullRequests = head ? (await github.openPullRequestsInto(branch)).filter(pull => pull.head !== releasePullRequestBranch(text)) : [];
   if (openPullRequests.length > 0) notes.push(`${openPullRequests.length} pull request(s) into ${branch} are open. Their changes are not in the release.`);
 
   return {
@@ -204,6 +213,7 @@ export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithu
     tickets,
     changelog,
     openPullRequests,
+    releasePullRequest,
     problems,
     notes,
     ready: problems.length === 0,

@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 
 import { FakeDocs } from '../hotfix/test-support.ts';
 import type { BoundCard } from '../hotfix/tools.ts';
-import { publishTool, releaseCardOf, scopeTool, toolkitPublishTool, type ReleaseToolsOptions } from './tools.ts';
+import { publishTool, pullRequestTool, releaseCardOf, scopeTool, toolkitPublishTool, type ReleaseToolsOptions } from './tools.ts';
 import { CONFIG, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
 
 const CARD: BoundCard = {
@@ -16,7 +16,7 @@ const CARD: BoundCard = {
 };
 
 function options(github = new FakeReleaseCore()): ReleaseToolsOptions {
-  return { config: CONFIG, github, docs: new FakeDocs(), npm: new FakeNpm(), boardKey: 'release', phases: { release: 'release' }, cardOf: async () => CARD };
+  return { config: CONFIG, github, docs: new FakeDocs(), npm: new FakeNpm(), boardKey: 'release', phases: { release: 'release', releasePullRequest: 'release-pr' }, cardOf: async () => CARD };
 }
 
 describe('the release tools', () => {
@@ -38,7 +38,17 @@ describe('the release tools', () => {
     assert.equal(result.status, 'refused');
     const toolkit = await toolkitPublishTool(options(github), { ...CARD, stage: 'prepare' }, '2.1.5');
     assert.equal(toolkit.status, 'refused');
+    // The release pull request only from Release pull request.
+    const pull = await pullRequestTool(options(github), CARD, { version: '2.1.5' });
+    assert.equal(pull.status, 'refused');
     assert.deepEqual(github.calls, []);
+  });
+
+  test('prepare the release pull request from Release pull request', async () => {
+    const github = new FakeReleaseCore();
+    github.pulls.clear();
+    const result = await pullRequestTool(options(github), { ...CARD, stage: 'release-pr' }, { version: '2.1.5' });
+    assert.equal(result.status, 'branch-ready');
   });
 
   test('leave the release issue of the card out of the scope', async () => {
@@ -67,9 +77,9 @@ describe('the release code and skills', () => {
       assert.doesNotMatch(text, /pulls\.merge|\/merge['"`]|mergePullRequest|enablePullRequestAutoMerge|merge_method/, name);
       assert.doesNotMatch(text, /reviewPendingDeployments|pending_deployments/, name);
     }
-    for (const skill of ['opencrvs-release-prepare', 'opencrvs-release', 'opencrvs-release-verify']) {
+    for (const skill of ['opencrvs-release-prepare', 'opencrvs-release-pull-request', 'opencrvs-release', 'opencrvs-release-verify']) {
       const text = readFileSync(join(SKILLS, skill, 'SKILL.md'), 'utf8');
-      assert.doesNotMatch(text, /gh pr merge|--auto\b/, skill);
+      assert.doesNotMatch(text, /gh pr merge|--auto\b|git push/, skill);
       assert.match(text, /Never merge a pull request/, skill);
     }
     assert.match(readFileSync(join(SKILLS, 'opencrvs-release', 'SKILL.md'), 'utf8'), /Never approve the npm-publish environment/);

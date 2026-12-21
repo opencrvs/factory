@@ -27,9 +27,12 @@ In the reason, give:
 - each problem of `release_scope`, then each note (the notes do not block);
 - the toolkit: `branchVersion`, the packages on npm, `expectedDistTag`, the version that countryconfig-template pins;
 - CI, with the link to each run that failed or is still going;
-- whether the changelog section has a `### Security` subsection.
+- whether the changelog section has a `### Security` subsection;
+- the release pull request (`releasePullRequest`): open, merged, or none yet.
+
+A done ticket with no changelog entry and an empty changelog section do not block: the next stage, Release pull request, writes the missing entries, and people review them.
 
 End the reason with the next move:
 
-- For `ready`: "Move the card to Release to give the go. The factory then publishes the toolkit (a person approves npm-publish), tags vX.Y.Z, publishes the release and closes the tickets and the milestone X.Y.Z."
+- For `ready`: "The factory now opens the release pull request with the missing changelog entries. People review the changelog and the changes of the release in it, and merge it. Then move the card to Release to give the go: the factory publishes the toolkit (a person approves npm-publish), tags vX.Y.Z, publishes the release and closes the tickets and the milestone X.Y.Z."
 - For `blocked`: what a person must change for each problem. For a ticket that is not done: finish it, or move it to the next milestone. Then: "Move the card back to Prepare to check again."

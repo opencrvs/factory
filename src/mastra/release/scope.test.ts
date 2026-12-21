@@ -113,8 +113,36 @@ describe('readScope', () => {
     assert.deepEqual(scope.problems, [
       'package.json at the head of release/2.1.x has the version 2.1.6, not 2.1.5.',
       'There is no milestone 2.1.5. The tickets of the release are the issues of the milestone 2.1.5.',
-      'CHANGELOG.md at the head of release/2.1.x has no section "## 2.1.5".',
+      'CHANGELOG.md at the head of release/2.1.x has no section "## 2.1.5". init-release.yml adds it when it starts the release.',
     ]);
+  });
+
+  test('does not block an empty changelog section or a missing entry: the release pull request adds them', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:CHANGELOG.md', ['# Changelog', '', '## 2.1.5', '', '## 2.1.4', '', '- Old.', ''].join('\n'));
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.deepEqual(scope.problems, []);
+    assert.ok(scope.notes.some(note => note.includes('is empty. The release pull request adds the entries')));
+    assert.ok(scope.notes.some(note => note.includes('#14690 Ticket 14690 has no entry in the changelog section. The release pull request adds one.')));
+  });
+
+  test('reads the release pull request, and leaves it out of the other open pull requests', async () => {
+    const github = new FakeReleaseCore();
+    const open = { number: 14901, url: 'https://github.com/opencrvs/opencrvs-core/pull/14901', state: 'open' as const, mergeCommit: null };
+    github.pulls.set('release-pr/2.1.5→release/2.1.x', [open]);
+    github.openPulls.set('release/2.1.x', [
+      { number: 14901, url: open.url, title: 'chore: release 2.1.5', head: 'release-pr/2.1.5' },
+      { number: 14793, url: 'https://github.com/opencrvs/opencrvs-core/pull/14793', title: 'chore: merge release/2.0.x into release/2.1.x', head: 'forward-merge/20x-into-21x' },
+    ]);
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.deepEqual(scope.releasePullRequest.open, open);
+    assert.equal(scope.releasePullRequest.reviewed, false);
+    assert.deepEqual(
+      scope.openPullRequests.map(pull => pull.number),
+      [14793],
+    );
+    // Not reviewed yet does not block Prepare: the release pull request comes after it.
+    assert.deepEqual(scope.problems, []);
   });
 
   test('tells how to start a new line when its branch does not exist', async () => {

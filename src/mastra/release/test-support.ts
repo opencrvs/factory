@@ -1,5 +1,5 @@
 import { RELEASE_CONFIG } from './config.ts';
-import type { DispatchResult, Milestone, MilestoneIssue, NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
+import type { BranchPullRequest, Comparison, DispatchResult, Milestone, MilestoneIssue, NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
 
 export const CONFIG = RELEASE_CONFIG;
 
@@ -44,8 +44,9 @@ export const RELEASE_ISSUE = 14804;
 /**
  * A fake of opencrvs-core on the day of a 2.1.5 release: release/2.1.x is at
  * 2.1.5 and pins the toolkit 2.1.5, v2.1.4 is the latest tag, the draft release
- * v2.1.5 exists, and the milestone 2.1.5 has two done tickets and the release
- * issue. It records each call that changes something.
+ * v2.1.5 exists, the milestone 2.1.5 has two done tickets and the release
+ * issue, and people merged the release pull request #14900 at the head of the
+ * branch. It records each call that changes something.
  */
 export class FakeReleaseCore implements ReleaseBoardGithub {
   branches = new Map<string, string>([['release/2.1.x', 'sha-21x']]);
@@ -76,6 +77,14 @@ export class FakeReleaseCore implements ReleaseBoardGithub {
   jobs = new Map<number, Array<{ name: string; url: string }>>();
   pinCommits: Array<{ sha: string; message: string }> = [];
   dispatch: DispatchResult = { ok: true };
+  /** The pull requests by `head→base`, newest first. */
+  pulls = new Map<string, BranchPullRequest[]>([
+    ['release-pr/2.1.5→release/2.1.x', [{ number: 14900, url: 'https://github.com/opencrvs/opencrvs-core/pull/14900', state: 'merged', mergeCommit: 'sha-21x' }]],
+  ]);
+  /** The comparisons by `base...head`. Without an entry, two different refs compare as `ahead` with no commits and no files. */
+  comparisons = new Map<string, Comparison>();
+  bodies = new Map<number, string>();
+  commitCount = 0;
   calls: string[] = [];
 
   async branchHead(branch: string) {
@@ -155,6 +164,24 @@ export class FakeReleaseCore implements ReleaseBoardGithub {
   }
   async commitsTouching() {
     return this.pinCommits;
+  }
+  async compare(base: string, head: string): Promise<Comparison> {
+    return this.comparisons.get(`${base}...${head}`) ?? { status: base === head ? 'identical' : 'ahead', aheadBy: 0, commits: [], files: [] };
+  }
+  async pullRequestsFrom(head: string, base: string) {
+    return this.pulls.get(`${head}→${base}`) ?? [];
+  }
+  async updatePullRequestBody(number: number, body: string) {
+    this.calls.push(`body #${number}`);
+    this.bodies.set(number, body);
+  }
+  async commitToBranch(branch: string, parent: string, message: string, files: Record<string, string>) {
+    const sha = `commit-${++this.commitCount}`;
+    this.calls.push(`commit ${branch} ${parent} ${message} [${Object.keys(files).join(', ')}]`);
+    for (const [key, text] of [...this.files]) if (key.startsWith(`${parent}:`)) this.files.set(`${sha}:${key.slice(parent.length + 1)}`, text);
+    for (const [path, text] of Object.entries(files)) this.files.set(`${sha}:${path}`, text);
+    this.branches.set(branch, sha);
+    return sha;
   }
 }
 

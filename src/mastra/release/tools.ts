@@ -8,6 +8,7 @@ import type { BoundCard } from '../hotfix/tools.ts';
 import { versionOfReleaseTitle, type ReleaseConfig } from './config.ts';
 import type { NpmRegistry, ReleaseBoardGithub } from './github.ts';
 import { publishVersion, type PublishResult } from './publish.ts';
+import { FACTORY_SUBSECTIONS, prepareReleasePullRequest, type ChangelogEntry, type ReleasePullRequestResult, type SkippedTicket } from './pull-request.ts';
 import { readScope, type ReleaseScope } from './scope.ts';
 import { publishToolkit, readToolkitStatus, type ToolkitPublishResult, type ToolkitStatus } from './toolkit.ts';
 
@@ -17,8 +18,8 @@ export interface ReleaseToolsOptions {
   docs: DocsGithub;
   npm: NpmRegistry;
   boardKey: string;
-  /** The phase in which the tools that change something work. */
-  phases: { release: string };
+  /** The phases in which the tools that change something work: Release pull request for the release pull request, and Release for the rest. */
+  phases: { release: string; releasePullRequest: string };
   /** The card of the session that calls the tool, or null when the session works on no card. */
   cardOf: (requestContext: RequestContext | undefined) => Promise<BoundCard | null>;
 }
@@ -67,6 +68,16 @@ export async function toolkitPublishTool(options: ReleaseToolsOptions, card: Bou
   return publishToolkit(options.config, options, release.version);
 }
 
+export async function pullRequestTool(
+  options: ReleaseToolsOptions,
+  card: BoundCard | null,
+  input: { version: string; entries?: ChangelogEntry[]; skipped?: SkippedTicket[] },
+): Promise<ReleasePullRequestResult | { status: 'refused'; message: string }> {
+  const release = releaseCardOf(card, options, { stages: [options.phases.releasePullRequest], version: input.version });
+  if (typeof release === 'string') return { status: 'refused', message: release };
+  return prepareReleasePullRequest(options.config, options.github, { version: release.version, releaseIssue: release.issue, entries: input.entries ?? [], skipped: input.skipped ?? [] });
+}
+
 export async function publishTool(
   options: ReleaseToolsOptions,
   card: BoundCard | null,
@@ -88,7 +99,7 @@ export function createReleaseTools(options: ReleaseToolsOptions) {
       id: 'release_scope',
       description: [
         `Read what a release of ${core} contains and what blocks it: the kind (the next patch of a line, or the first release X.Y.0 of a new line), the branch release/X.Y.x and its version,`,
-        `the tickets of the milestone X.Y.Z with their Status on the ${projects} projects and their pull requests, the changelog section "## X.Y.Z" and the open pull requests into the branch.`,
+        `the tickets of the milestone X.Y.Z with their Status on the ${projects} projects and their pull requests, the changelog section "## X.Y.Z", the open pull requests into the branch, and the release pull request (releasePullRequest).`,
         `A ticket is done when its Status is ${options.config.doneStatus} on each project. Returns problems (they block the release) and notes (they do not). The release issue of the card is never a ticket. It changes nothing.`,
       ].join(' '),
       inputSchema: versionInput,
@@ -104,11 +115,37 @@ export function createReleaseTools(options: ReleaseToolsOptions) {
       inputSchema: versionInput,
       execute: async input => toolkitStatusTool(options, input.version),
     }),
+    release_pull_request: createTool({
+      id: 'release_pull_request',
+      description: [
+        `Prepare the release pull request of the version of the card, in which people review the changelog and the changes of the release before the go.`,
+        `It makes one commit on the head of release/X.Y.x on the branch release-pr/X.Y.Z: the entries that you give, added to the changelog section "## X.Y.Z", or an empty commit when you give none. It changes no entry of people.`,
+        'The entries and the skipped tickets must cover each done ticket with no entry (release_scope: inChangelog is false).',
+        'Returns branch-ready with title, body and the command in next that opens the pull request; open when a release pull request is open (it changes nothing);',
+        'reviewed when people merged it and the branch did not change after it; or stopped with problems. Only the session of a release card in Release pull request can call it.',
+      ].join(' '),
+      inputSchema: versionInput.extend({
+        entries: z
+          .array(
+            z.object({
+              subsection: z.enum(FACTORY_SUBSECTIONS).describe('The subsection of the entry. Never Security: people write it.'),
+              text: z.string().describe(`One line, with no bullet, in the style of the other entries. End it with the link to the ticket, for example [#14690](https://github.com/${core}/issues/14690).`),
+            }),
+          )
+          .optional()
+          .describe('The new entries, one for each done ticket that has none, unless you skip the ticket.'),
+        skipped: z
+          .array(z.object({ ticket: z.number().int().describe('The number of a done ticket with no entry.'), reason: z.string().describe('Why the ticket needs no entry. People read it in the pull request.') }))
+          .optional()
+          .describe('The done tickets with no entry for which you write none, for example a change of CI or of tests only.'),
+      }),
+      execute: async (input, context) => pullRequestTool(options, await card(context), input),
+    }),
     release_toolkit_publish: createTool({
       id: 'release_toolkit_publish',
       description: [
         `Start ${options.config.toolkit.workflow} for the version of the card on release/X.Y.x: it publishes the toolkit packages to npm after a person approves the npm-publish environment, and then pins countryconfig-template on the branch.`,
-        'It starts nothing while a run of the version is going or when the toolkit is already published. Publishing to npm cannot be undone.',
+        'It starts nothing while a run of the version is going, when the toolkit is already published, or when the head of the branch is not what people reviewed in the release pull request. Publishing to npm cannot be undone.',
         'Only the session of a release card in Release can call it.',
       ].join(' '),
       inputSchema: versionInput,
@@ -117,7 +154,7 @@ export function createReleaseTools(options: ReleaseToolsOptions) {
     release_publish: createTool({
       id: 'release_publish',
       description: [
-        'Release the version of the card: check the tickets, the changelog, the draft release and the toolkit again, make the tag vX.Y.Z on the head of release/X.Y.x,',
+        'Release the version of the card: check the tickets, the changelog, the release pull request, the draft release and the toolkit again, make the tag vX.Y.Z on the head of release/X.Y.x,',
         'publish the draft release with the changelog section as its notes, close each done ticket of the milestone with a comment and then the milestone, and open the release notes pull request in the documentation repository.',
         'Returns needs-confirmation, with the open pull requests into the branch, until the person confirms. When the release is already published, it only closes the milestone and opens the release notes pull request.',
         'Only the session of a release card in Release can call it.',

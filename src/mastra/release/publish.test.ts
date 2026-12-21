@@ -48,6 +48,44 @@ describe('publishVersion', () => {
     assert.deepEqual(github.calls, []);
   });
 
+  test('stops before the tag until people merged the release pull request', async () => {
+    const github = new FakeReleaseCore();
+    github.pulls.set('release-pr/2.1.5→release/2.1.x', [{ number: 14901, url: 'https://github.com/opencrvs/opencrvs-core/pull/14901', state: 'open', mergeCommit: null }]);
+    const open = await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(open.status === 'stopped' && open.problems.some(problem => problem.includes('The release pull request #14901') && problem.includes('is open')));
+    github.pulls.clear();
+    const none = await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(none.status === 'stopped' && none.problems.some(problem => problem.includes('No release pull request of 2.1.5 is merged')));
+    assert.deepEqual(github.calls, []);
+  });
+
+  test('tags only what people reviewed: a change after the release pull request stops the release, the pin of the toolkit does not', async () => {
+    const github = new FakeReleaseCore();
+    github.comparisons.set('sha-merge...sha-21x', {
+      status: 'ahead',
+      aheadBy: 1,
+      commits: [{ sha: 'sha-21x', message: 'chore: pin @opencrvs/toolkit 2.1.5 in countryconfig-template' }],
+      files: ['packages/countryconfig-template/package.json', 'packages/countryconfig-template/pnpm-lock.yaml'],
+    });
+    github.pulls.set('release-pr/2.1.5→release/2.1.x', [{ number: 14900, url: 'https://github.com/opencrvs/opencrvs-core/pull/14900', state: 'merged', mergeCommit: 'sha-merge' }]);
+    assert.equal((await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE })).status, 'released');
+
+    const changed = new FakeReleaseCore();
+    changed.comparisons.set('sha-merge...sha-21x', { status: 'ahead', aheadBy: 2, commits: [], files: ['packages/countryconfig-template/package.json', 'packages/events/src/index.ts'] });
+    changed.pulls.set('release-pr/2.1.5→release/2.1.x', [{ number: 14900, url: 'https://github.com/opencrvs/opencrvs-core/pull/14900', state: 'merged', mergeCommit: 'sha-merge' }]);
+    const result = await publishVersion(CONFIG, clients(changed), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'stopped' && result.problems.some(problem => /changed after the release pull request #14900 merged \(packages\/events\/src\/index\.ts\)/.test(problem)));
+    assert.deepEqual(changed.calls, []);
+  });
+
+  test('stops before the tag when the changelog section is empty', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:CHANGELOG.md', ['# Changelog', '', '## 2.1.5', '', '## 2.1.4', '', '- Old.', ''].join('\n'));
+    const result = await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'stopped' && result.problems.some(problem => problem.includes('is empty')));
+    assert.deepEqual(github.calls, []);
+  });
+
   test('stops before the tag when the toolkit is not published and pinned', async () => {
     const github = new FakeReleaseCore();
     const result = await publishVersion(CONFIG, clients(github, new FakeNpm().withoutRelease()), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });

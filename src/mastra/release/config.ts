@@ -31,6 +31,8 @@ export interface ReleaseConfig {
     packageJson: string;
     /** The package.json of countryconfig-template. A release pins its toolkit dependency and its version. */
     templatePackageJson: string;
+    /** The lockfile of countryconfig-template. The pin commit of the workflow changes it with the package.json. */
+    templateLockfile: string;
   };
 }
 
@@ -48,8 +50,14 @@ export const RELEASE_CONFIG: ReleaseConfig = {
     packages: ['@opencrvs/toolkit', '@opencrvs/create-countryconfig', '@opencrvs/mosip'],
     packageJson: 'packages/toolkit/package.json',
     templatePackageJson: 'packages/countryconfig-template/package.json',
+    templateLockfile: 'packages/countryconfig-template/pnpm-lock.yaml',
   },
 };
+
+/** The files that the toolkit publish may change on the branch after the release pull request merged: the pin of countryconfig-template. */
+export function pinFiles(config: ReleaseConfig): string[] {
+  return [config.toolkit.templatePackageJson, config.toolkit.templateLockfile];
+}
 
 export interface Version {
   major: number;
@@ -88,6 +96,16 @@ export function lineOf(version: Version): string {
 /** The branch of the line of a version: 2.1.5 → `release/2.1.x`. */
 export function branchOf(version: Version): string {
   return `release/${lineOf(version)}`;
+}
+
+/** The branch of the release pull request of a version: 2.1.5 → `release-pr/2.1.5`. Only the factory writes it. */
+export function releasePullRequestBranch(version: string): string {
+  return `release-pr/${version}`;
+}
+
+/** The title of the release pull request of a version. */
+export function releasePullRequestTitle(version: string): string {
+  return `chore: release ${version}`;
 }
 
 /** The version in the title of a release issue: "Release 2.1.5" or "Release v2.1.5" → `2.1.5`. */

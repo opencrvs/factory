@@ -1,5 +1,6 @@
 import { branchOf, expectedDistTag, formatVersion, parseVersion, toolkitRunTitle, type ReleaseConfig, type Version } from './config.ts';
 import type { NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
+import { readReleasePullRequest } from './review.ts';
 import { readPackage } from './scope.ts';
 
 /**
@@ -129,8 +130,11 @@ export type ToolkitPublishResult =
 /**
  * Starts publish-toolkit-to-npm.yml for a release version on the branch of its
  * line, when no run of the version is going and the toolkit is not published.
- * A person must approve the npm-publish environment before anything reaches
- * npm. The workflow then pins countryconfig-template on the branch.
+ * Like the tag, the toolkit goes out only from what people reviewed: the
+ * release pull request is merged, and the branch did not change after it
+ * except for the pin of the toolkit. A person must approve the npm-publish
+ * environment before anything reaches npm. The workflow then pins
+ * countryconfig-template on the branch.
  */
 export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClients, versionText: string): Promise<ToolkitPublishResult> {
   const toolkit = await readToolkitStatus(config, clients, versionText);
@@ -138,6 +142,8 @@ export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClie
     return { status: 'unchanged', message: toolkit.next, toolkit };
   }
   if (!toolkit.head) return { status: 'stopped', message: `The branch ${toolkit.branch} does not exist.`, toolkit };
+  const review = await readReleasePullRequest(config, clients.github, toolkit.version, toolkit.head);
+  if (!review.reviewed) return { status: 'stopped', message: review.problem ?? 'People did not merge the release pull request.', toolkit };
   const rootVersion = readPackage(await clients.github.fileAt('package.json', toolkit.head))?.version ?? null;
   if (rootVersion !== toolkit.version) {
     return { status: 'stopped', message: `package.json at the head of ${toolkit.branch} has the version ${rootVersion ?? '(none)'}, not ${toolkit.version}.`, toolkit };

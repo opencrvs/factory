@@ -14,6 +14,8 @@ export const RELEASE_BOARD_KEY = 'release';
 export const RELEASE_PHASES = {
   intake: 'backlog',
   prepare: 'prepare',
+  releasePullRequest: 'release-pr',
+  waitingForReview: 'waiting-for-review',
   waitingForGo: 'waiting-for-go',
   release: 'release',
   verify: 'verify',
@@ -23,18 +25,24 @@ export const RELEASE_PHASES = {
   canceled: 'canceled',
 } as const;
 
-const { intake, prepare, waitingForGo, release, verify, followUp, needsPerson, done, canceled } = RELEASE_PHASES;
+const { intake, prepare, releasePullRequest, waitingForReview, waitingForGo, release, verify, followUp, needsPerson, done, canceled } = RELEASE_PHASES;
 
 const NEVER_MERGE = 'Never merge a pull request: people review and merge every pull request (AI policy).';
 
 /** The `runner.instructions` of each working phase. Factory takes at most 1,000 characters. */
-export function releaseInstructions(config: ReleaseConfig): Record<'prepare' | 'release' | 'verify', string> {
+export function releaseInstructions(config: ReleaseConfig): Record<'prepare' | 'release-pr' | 'release' | 'verify', string> {
   const core = repositoryName(config.repository);
   return {
     prepare: [
       `A person asked for a release of ${core}. The issue title names the version, for example "Release 2.1.5". Its tickets are the issues of the milestone of the same version.`,
       'Load the opencrvs-release-prepare skill and follow it.',
       'Change nothing in any repository, project, milestone or package registry.',
+      NEVER_MERGE,
+    ].join(' '),
+    'release-pr': [
+      'Prepare found the release ready. People review the changelog and the changes of the release in the release pull request before the go.',
+      'Load the opencrvs-release-pull-request skill and follow it: write a changelog entry for each done ticket that has none, make the commit with release_pull_request, and open the pull request with the command that it returns.',
+      'Change the repository only with release_pull_request and that one gh pr create command. Never write a Security entry, and never change an entry of people.',
       NEVER_MERGE,
     ].join(' '),
     release: [
@@ -60,19 +68,29 @@ export function releaseInstructions(config: ReleaseConfig): Record<'prepare' | '
  * - Prepare: the factory checks the kind of the release, the branch, the
  *   Status of each ticket on the IET and Core projects, the changelog, CI and
  *   the toolkit, and reports whether the release is ready. It changes nothing.
+ * - Release pull request: the factory writes a changelog entry for each done
+ *   ticket that has none, and opens the release pull request from
+ *   release-pr/X.Y.Z into release/X.Y.x. When no entry is missing, the pull
+ *   request has one empty commit: there is always a pull request to review.
+ * - Waiting for review: people review the changelog and the changes of the
+ *   release in the pull request, and merge it. The merge moves the card to
+ *   Waiting for go (release/rules.ts).
  * - Waiting for go: a person reads the report. The move to Release is the go.
  * - Release: the factory starts the toolkit publish, a person approves
  *   npm-publish, and the workflow pins countryconfig-template on the branch.
  *   Then the factory tags the head of the branch, publishes the release with
  *   the changelog section as its notes, closes each ticket of the milestone
- *   and the milestone, and opens the release notes pull request.
+ *   and the milestone, and opens the release notes pull request. The toolkit
+ *   publish and the tag stop when the branch changed after the release pull
+ *   request, except for the pin of the toolkit.
  * - Verify: the factory checks the workflows of the tag and the published
  *   packages, and drafts the announcement. It changes nothing.
  * - Follow-up: people merge the release notes pull request, publish the
  *   security advisories, post the announcement and close the release issue.
  *
  * All agent phases share one session (the context `release`), so Release
- * knows what Prepare found. The board has no pull request loop.
+ * knows what Prepare found. The board has no pull request loop: no phase
+ * reviews a pull request in the `review` context.
  *
  * index.ts writes it into every project at each start, so edits in the
  * Factory UI are lost at the next start. Change the board here.
@@ -86,8 +104,8 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
     name: 'Release',
     description: [
       `Patch and minor releases of ${core}. Open an issue "Release X.Y.Z" with the label release. Its tickets are the issues of the milestone X.Y.Z.`,
-      'The factory checks the tickets, publishes the toolkit, tags and publishes the release, closes the tickets and the milestone, and verifies the release.',
-      'People give the go, approve npm-publish, merge every pull request and publish every security advisory.',
+      'The factory checks the tickets, opens the release pull request with the missing changelog entries, publishes the toolkit, tags and publishes the release, closes the tickets and the milestone, and verifies the release.',
+      'People review and merge the release pull request, give the go, approve npm-publish, merge every pull request and publish every security advisory.',
     ].join(' '),
     phases: [
       {
@@ -104,20 +122,43 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
         kind: 'working',
         runner: { skill: 'opencrvs-release-prepare', context: 'release', instructions: instructions.prepare },
         autoStart: true,
-        nextPhases: [intake, waitingForGo, needsPerson, canceled],
+        nextPhases: [intake, releasePullRequest, needsPerson, canceled],
         outcomes: [
-          { key: 'ready', label: 'Every check passed; waiting for the go of a person', to: waitingForGo },
+          { key: 'ready', label: 'Every check passed; the factory opens the release pull request', to: releasePullRequest },
           { key: 'blocked', label: 'A ticket, the changelog, CI or the toolkit is not ready', to: needsPerson },
           { key: 'rest', label: 'The issue is not a correct release issue', to: intake },
         ],
       },
       {
+        key: releasePullRequest,
+        name: 'Release pull request',
+        description:
+          'The factory writes a changelog entry for each done ticket that has none, and opens the release pull request from release-pr/X.Y.Z into release/X.Y.x. With no missing entry, the pull request has one empty commit.',
+        kind: 'working',
+        runner: { skill: 'opencrvs-release-pull-request', context: 'release', instructions: instructions['release-pr'] },
+        autoStart: true,
+        nextPhases: [waitingForReview, waitingForGo, needsPerson, intake, canceled],
+        outcomes: [
+          { key: 'opened', label: 'The release pull request is open for review', to: waitingForReview },
+          { key: 'reviewed', label: 'People merged the release pull request, and the branch did not change after it', to: waitingForGo },
+          { key: 'blocked', label: 'The release pull request could not be made; the card tells why', to: needsPerson },
+        ],
+      },
+      {
+        key: waitingForReview,
+        name: 'Waiting for review',
+        description:
+          'People review the changelog and the changes of the release in the release pull request, and merge it. The merge moves the card to Waiting for go. If it does not move, move it by hand. A pull request closed without a merge moves the card to Needs a person.',
+        kind: 'resting',
+        nextPhases: [releasePullRequest, waitingForGo, prepare, needsPerson, canceled],
+      },
+      {
         key: waitingForGo,
         name: 'Waiting for go',
         description:
-          'A person reads the report of Prepare. To give the go, move the card to Release: the factory publishes the toolkit and the release, which cannot be undone. To check again, move it back to Prepare.',
+          'People merged the release pull request. To give the go, move the card to Release: the factory publishes the toolkit and the release, which cannot be undone. To check again, move it back to Prepare.',
         kind: 'resting',
-        nextPhases: [prepare, release, needsPerson, canceled],
+        nextPhases: [prepare, releasePullRequest, release, needsPerson, canceled],
       },
       {
         key: release,
@@ -160,7 +201,7 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
         name: 'Needs a person',
         description: 'An agent stopped or found a problem. Read its report, fix the cause, and move the card back to the phase that must run again.',
         kind: 'resting',
-        nextPhases: [intake, prepare, waitingForGo, release, verify, followUp, done, canceled],
+        nextPhases: [intake, prepare, releasePullRequest, waitingForReview, waitingForGo, release, verify, followUp, done, canceled],
       },
       { key: done, name: 'Done', description: 'Released and followed up.', kind: 'terminal' },
       { key: canceled, name: 'Canceled', description: 'Not released.', kind: 'terminal' },

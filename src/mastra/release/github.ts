@@ -33,6 +33,30 @@ export interface WorkflowRun {
   createdAt: string;
 }
 
+/** A pull request from one branch into another. */
+export interface BranchPullRequest {
+  number: number;
+  url: string;
+  state: 'open' | 'closed' | 'merged';
+  /** The commit that the merge made on the base branch. Null when it is not merged. */
+  mergeCommit: string | null;
+}
+
+/** What `head` has that `base` does not have. */
+export interface Comparison {
+  /** `ahead`: `head` has all the commits of `base`, and more. */
+  status: 'ahead' | 'behind' | 'identical' | 'diverged';
+  /** The number of commits of `head` that `base` does not have. */
+  aheadBy: number;
+  /** Those commits, at most 250. */
+  commits: Array<{ sha: string; message: string }>;
+  /** The files that changed, at most 300. */
+  files: string[];
+}
+
+/** The prefix of the only branches that the factory writes in the repository of the releases. */
+export const RELEASE_PULL_REQUEST_PREFIX = 'release-pr/';
+
 export type DispatchResult = { ok: true } | { ok: false; status: number; message: string };
 
 /** What the release board reads and changes in the repository of the releases. */
@@ -71,6 +95,17 @@ export interface ReleaseBoardGithub {
   dispatchWorkflow(workflow: string, ref: string, inputs: Record<string, string>): Promise<DispatchResult>;
   /** The newest commits of a branch that changed a file. */
   commitsTouching(path: string, branch: string): Promise<Array<{ sha: string; message: string }>>;
+  /** What `head` has that `base` does not have. Each one is a branch, a tag or a commit. */
+  compare(base: string, head: string): Promise<Comparison>;
+  /** The pull requests from the branch `head` into the branch `base`, open, closed or merged, newest first. */
+  pullRequestsFrom(head: string, base: string): Promise<BranchPullRequest[]>;
+  updatePullRequestBody(number: number, body: string): Promise<void>;
+  /**
+   * Makes one commit on `parent` that changes `files` (an empty commit when
+   * there are none), and points `branch` to it, also when the branch exists.
+   * It writes only the branches `release-pr/...`. Returns the commit.
+   */
+  commitToBranch(branch: string, parent: string, message: string, files: Record<string, string>): Promise<string>;
 }
 
 /** What the release board reads on npm. */
@@ -279,6 +314,57 @@ export function githubAppRelease(app: App, repository: RepositoryRef, appLogin: 
     async commitsTouching(path, branch) {
       const { data } = await (await client()).rest.repos.listCommits({ ...repo, sha: branch, path, per_page: 20 });
       return data.map(commit => ({ sha: commit.sha, message: commit.commit.message }));
+    },
+    async compare(base, head) {
+      const { data } = await (await client()).rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${base}...${head}`, per_page: 100 });
+      return {
+        status: data.status,
+        aheadBy: data.ahead_by,
+        commits: data.commits.map(commit => ({ sha: commit.sha, message: commit.commit.message })),
+        files: (data.files ?? []).map(file => file.filename),
+      };
+    },
+    async pullRequestsFrom(head, base) {
+      const octokit = await client();
+      const pulls = await octokit.paginate(octokit.rest.pulls.list, { ...repo, head: `${repository.owner}:${head}`, base, state: 'all', per_page: 100 });
+      return pulls
+        .map(pull => ({
+          number: pull.number,
+          url: pull.html_url,
+          state: pull.merged_at ? ('merged' as const) : pull.state === 'open' ? ('open' as const) : ('closed' as const),
+          mergeCommit: pull.merged_at ? (pull.merge_commit_sha ?? null) : null,
+        }))
+        .sort((a, b) => b.number - a.number);
+    },
+    async updatePullRequestBody(number, body) {
+      await (await client()).rest.pulls.update({ ...repo, pull_number: number, body });
+    },
+    async commitToBranch(branch, parent, message, files) {
+      if (!branch.startsWith(RELEASE_PULL_REQUEST_PREFIX)) throw new Error(`The release board writes only the branches ${RELEASE_PULL_REQUEST_PREFIX}..., not ${branch}.`);
+      const octokit = await client();
+      const { data: parentCommit } = await octokit.rest.git.getCommit({ ...repo, commit_sha: parent });
+      const changes = Object.entries(files);
+      const tree =
+        changes.length === 0
+          ? parentCommit.tree.sha
+          : (
+              await octokit.rest.git.createTree({
+                ...repo,
+                base_tree: parentCommit.tree.sha,
+                tree: changes.map(([path, content]) => ({ path, mode: '100644' as const, type: 'blob' as const, content })),
+              })
+            ).data.sha;
+      const { data: commit } = await octokit.rest.git.createCommit({ ...repo, message, tree, parents: [parent] });
+      let exists = true;
+      try {
+        await octokit.rest.git.getRef({ ...repo, ref: `heads/${branch}` });
+      } catch (error) {
+        if (!notFound(error)) throw error;
+        exists = false;
+      }
+      if (exists) await octokit.rest.git.updateRef({ ...repo, ref: `heads/${branch}`, sha: commit.sha, force: true });
+      else await octokit.rest.git.createRef({ ...repo, ref: `refs/heads/${branch}`, sha: commit.sha });
+      return commit.sha;
     },
   };
 }
