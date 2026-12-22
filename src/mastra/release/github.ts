@@ -67,6 +67,8 @@ export interface ReleaseBoardGithub {
   fileAt(path: string, ref: string): Promise<string | null>;
   /** The names of the folders in a folder at a ref, sorted. Empty when the folder does not exist. */
   foldersIn(path: string, ref: string): Promise<string[]>;
+  /** The Factory GitHub App can read the repository. */
+  readable(): Promise<boolean>;
   /** The versions X.Y.Z of the tags vX.Y.Z. Tags such as v2.2.0-beta are not in the list. */
   releasedVersions(): Promise<string[]>;
   tagExists(tag: string): Promise<boolean>;
@@ -109,6 +111,15 @@ export interface ReleaseBoardGithub {
    */
   commitToBranch(branch: string, parent: string, message: string, files: Record<string, string>): Promise<string>;
 }
+
+/**
+ * What the release board reads and changes in opencrvs/infrastructure: each
+ * release of opencrvs-core has the tag vX.Y.Z and a release there too.
+ */
+export type InfrastructureGithub = Pick<
+  ReleaseBoardGithub,
+  'readable' | 'branchHead' | 'fileAt' | 'releasedVersions' | 'tagExists' | 'draftRelease' | 'publishedRelease' | 'createTag' | 'publishRelease'
+>;
 
 /** What the release board reads on npm. */
 export interface NpmRegistry {
@@ -186,6 +197,15 @@ export function githubAppRelease(app: App, repository: RepositoryRef, appLogin: 
         return Array.isArray(data) ? data.filter(entry => entry.type === 'dir').map(entry => entry.name).sort() : [];
       } catch (error) {
         if (notFound(error)) return [];
+        throw error;
+      }
+    },
+    async readable() {
+      try {
+        await (await client()).rest.repos.get(repo);
+        return true;
+      } catch (error) {
+        if (notFound(error)) return false;
         throw error;
       }
     },

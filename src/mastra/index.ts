@@ -436,13 +436,14 @@ export const factory = new MastraFactory({
     ...hotfixIntegrations(),
     // The agent tools of the release board: read the scope of a release,
     // prepare the release pull request, publish the toolkit, and release a
-    // version, which also closes the tickets and the milestone of the version
-    // (see release/).
+    // version in opencrvs-core and opencrvs/infrastructure, which also closes
+    // the tickets and the milestone of the version (see release/).
     new ReleaseIntegration({
       config: RELEASE_CONFIG,
       github: githubAppRelease(github, RELEASE_CONFIG.repository, factoryAppLogin),
       docs: githubAppDocs(github, RELEASE_CONFIG.documentationRepository),
       npm: npmRegistry(),
+      infrastructure: githubAppRelease(github, RELEASE_CONFIG.infrastructure, factoryAppLogin),
       boardKey: RELEASE_BOARD_KEY,
       phases: { release: RELEASE_PHASES.release, releasePullRequest: RELEASE_PHASES.releasePullRequest },
       cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),

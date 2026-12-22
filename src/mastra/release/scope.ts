@@ -2,7 +2,8 @@ import { parse as parseYaml } from 'yaml';
 
 import { changelogSection } from '../hotfix/release.ts';
 import { branchOf, compareVersions, formatVersion, highestVersion, lineOf, parseVersion, releasePullRequestBranch, type ReleaseConfig, type Version } from './config.ts';
-import type { Milestone, MilestoneIssue, ReleaseBoardGithub } from './github.ts';
+import type { InfrastructureGithub, Milestone, MilestoneIssue, ReleaseBoardGithub } from './github.ts';
+import { readInfrastructure, type InfrastructureCheck } from './infrastructure.ts';
 import { readReleasePullRequest, type ReleasePullRequestState } from './review.ts';
 
 /** A ticket of the milestone, and whether it is done. */
@@ -44,6 +45,8 @@ export interface ReleaseScope {
   /** The tag vX.Y.Z exists: the version is already released. */
   released: boolean;
   branch: { name: string; head: string | null; version: string | null };
+  /** The release of opencrvs/infrastructure for the version. Null when the caller did not ask for it. */
+  infrastructure: InfrastructureCheck | null;
   milestone: Milestone | null;
   /** The release issue of the card. It is not a ticket, also when it is in the milestone. */
   releaseIssue: number | null;
@@ -247,11 +250,19 @@ export async function versionFilesProblem(github: ReleaseBoardGithub, input: { v
  * A ticket closed as not planned or as a duplicate is dropped: it does not
  * block. The release issue is never a ticket.
  *
+ * With `infrastructure`, it also reads the release of opencrvs/infrastructure
+ * for the version (see infrastructure.ts), and adds its problems and notes.
+ *
  * After the release (the tag exists), the kind, the branch version, the
  * version files and the tag are not problems, so that Verify can read the
  * tickets.
  */
-export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithub, input: { version: string; releaseIssue: number | null }): Promise<ReleaseScope> {
+export async function readScope(
+  config: ReleaseConfig,
+  github: ReleaseBoardGithub,
+  input: { version: string; releaseIssue: number | null },
+  infrastructure?: InfrastructureGithub,
+): Promise<ReleaseScope> {
   const version = parseVersion(input.version);
   if (!version) throw new Error(`${input.version} is not a release version X.Y.Z.`);
   const text = formatVersion(version);
@@ -317,12 +328,19 @@ export async function readScope(config: ReleaseConfig, github: ReleaseBoardGithu
   const openPullRequests = head ? (await github.openPullRequestsInto(branch)).filter(pull => pull.head !== releasePullRequestBranch(text)) : [];
   if (openPullRequests.length > 0) notes.push(`${openPullRequests.length} pull request(s) into ${branch} are open. Their changes are not in the release.`);
 
+  const infrastructureCheck = infrastructure ? await readInfrastructure(config, infrastructure, { version: text }) : null;
+  if (infrastructureCheck) {
+    problems.push(...infrastructureCheck.problems);
+    notes.push(...infrastructureCheck.notes);
+  }
+
   return {
     version: text,
     kind: kind.kind,
     previousTag: kind.previousTag,
     released,
     branch: { name: branch, head, version: branchVersion },
+    infrastructure: infrastructureCheck,
     milestone,
     releaseIssue: input.releaseIssue,
     tickets,

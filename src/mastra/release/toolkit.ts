@@ -1,5 +1,6 @@
 import { branchOf, expectedDistTag, formatVersion, parseVersion, toolkitRunTitle, type ReleaseConfig, type Version } from './config.ts';
-import type { NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
+import type { InfrastructureGithub, NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
+import { readInfrastructure } from './infrastructure.ts';
 import { readReleasePullRequest } from './review.ts';
 import { readPackage, versionFilesProblem } from './scope.ts';
 
@@ -41,6 +42,8 @@ export interface ToolkitStatus {
 export interface ToolkitClients {
   github: ReleaseBoardGithub;
   npm: NpmRegistry;
+  /** With it, the publish also stops while the release of opencrvs/infrastructure has a problem. The tools always give it. */
+  infrastructure?: InfrastructureGithub;
 }
 
 /** Reads where the toolkit publish of a release version is. It changes nothing. */
@@ -133,9 +136,10 @@ export type ToolkitPublishResult =
  * Like the tag, the toolkit goes out only from what people reviewed: the
  * release pull request is merged, and the branch did not change after it
  * except for the pin of the toolkit. The version files at the head of the
- * branch must be for the version (see versionFileMismatches). A person must
- * approve the npm-publish environment before anything reaches npm. The
- * workflow then pins countryconfig-template on the branch.
+ * branch must be for the version (see versionFileMismatches), and the release
+ * of opencrvs/infrastructure must have no problem, as for the tag after it. A
+ * person must approve the npm-publish environment before anything reaches
+ * npm. The workflow then pins countryconfig-template on the branch.
  */
 export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClients, versionText: string): Promise<ToolkitPublishResult> {
   const toolkit = await readToolkitStatus(config, clients, versionText);
@@ -152,6 +156,10 @@ export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClie
   // The toolkit takes the countryconfig-template Tiltfile to npm, and the tag needs the charts at the version.
   const versionFiles = await versionFilesProblem(clients.github, { version: toolkit.version, branch: toolkit.branch, head: toolkit.head });
   if (versionFiles) return { status: 'stopped', message: versionFiles, toolkit };
+  if (clients.infrastructure) {
+    const infrastructure = await readInfrastructure(config, clients.infrastructure, { version: toolkit.version });
+    if (infrastructure.problems.length > 0) return { status: 'stopped', message: infrastructure.problems.join(' '), toolkit };
+  }
   if (!toolkit.expectedDistTag) {
     return { status: 'stopped', message: `npm has a newer release of the line of ${toolkit.version}, so the workflow gives it no dist-tag and refuses it.`, toolkit };
   }

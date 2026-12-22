@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { expectedDistTag, parseVersion, versionOfReleaseTitle, type Version } from './config.ts';
 import { readScope, referencedNumbers, releaseKind, versionFileMismatches } from './scope.ts';
-import { chartYaml, CONFIG, dependenciesValues, doneIssue, FakeReleaseCore, RELEASE_ISSUE, servicesValues, tiltfile } from './test-support.ts';
+import { chartYaml, CONFIG, dependenciesValues, doneIssue, FakeInfrastructure, FakeReleaseCore, RELEASE_ISSUE, servicesValues, tiltfile } from './test-support.ts';
 
 const v = (text: string): Version => parseVersion(text)!;
 
@@ -115,6 +115,18 @@ describe('readScope', () => {
       'There is no milestone 2.1.5. The tickets of the release are the issues of the milestone 2.1.5.',
       'CHANGELOG.md at the head of release/2.1.x has no section "## 2.1.5". init-release.yml adds it when it starts the release.',
     ]);
+  });
+
+  test('reads the release of infrastructure only when the caller gives its client, and adds its problems', async () => {
+    const without = await readScope(CONFIG, new FakeReleaseCore(), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(without.infrastructure, null);
+    const ready = await readScope(CONFIG, new FakeReleaseCore(), { version: '2.1.5', releaseIssue: RELEASE_ISSUE }, new FakeInfrastructure());
+    assert.equal(ready.infrastructure?.draft?.id, 25);
+    assert.deepEqual(ready.problems, []);
+    const infrastructure = new FakeInfrastructure();
+    infrastructure.drafts.clear();
+    const blocked = await readScope(CONFIG, new FakeReleaseCore(), { version: '2.1.5', releaseIssue: RELEASE_ISSUE }, infrastructure);
+    assert.deepEqual(blocked.problems, ['There is no draft release v2.1.5 in opencrvs/infrastructure. init-release.yml of opencrvs/infrastructure makes it.']);
   });
 
   test('does not block an empty changelog section or a missing entry: the release pull request adds them', async () => {

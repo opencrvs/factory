@@ -3,9 +3,9 @@ import { describe, test } from 'node:test';
 
 import { FakeDocs } from '../hotfix/test-support.ts';
 import { closeMilestone, publishVersion, releasedMarker } from './publish.ts';
-import { chartYaml, CONFIG, doneIssue, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
+import { chartYaml, CONFIG, doneIssue, FakeInfrastructure, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
 
-const clients = (github = new FakeReleaseCore(), npm = new FakeNpm(), docs = new FakeDocs()) => ({ github, npm, docs });
+const clients = (github = new FakeReleaseCore(), npm = new FakeNpm(), docs = new FakeDocs(), infrastructure = new FakeInfrastructure()) => ({ github, npm, docs, infrastructure });
 
 describe('publishVersion', () => {
   test('tags the head, publishes the draft with the changelog section, closes the done tickets and the milestone, and opens the release notes pull request', async () => {
@@ -37,6 +37,54 @@ describe('publishVersion', () => {
     assert.equal(result.milestone.status, 'closed');
     assert.equal(result.releaseNotes.status, 'opened');
     assert.match(docs.pulls[0]?.body ?? '', /released it from the release board/);
+  });
+
+  test('tags and publishes the release of infrastructure with the release of core', async () => {
+    const infrastructure = new FakeInfrastructure();
+    const result = await publishVersion(CONFIG, clients(new FakeReleaseCore(), new FakeNpm(), new FakeDocs(), infrastructure), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'released');
+    assert.deepEqual(infrastructure.calls, ['tag v2.1.5 infra-21x', 'publish 25']);
+    assert.deepEqual(result.infrastructure, {
+      status: 'released',
+      tag: 'v2.1.5',
+      sha: 'infra-21x',
+      releaseUrl: 'https://github.com/opencrvs/infrastructure/releases/tag/v2.1.5',
+      latest: true,
+      alreadyReleased: false,
+    });
+    assert.equal(infrastructure.published[0]?.name, 'OpenCRVS - v2.1.5');
+    assert.match(infrastructure.published[0]?.body ?? '', /^Infrastructure for OpenCRVS v2\.1\.5\.\n\n### Improvements\n/);
+    assert.match(infrastructure.published[0]?.body ?? '', /compare\/v2\.1\.4\.\.\.v2\.1\.5$/);
+  });
+
+  test('tags infrastructure first: when GitHub refuses its tag, nothing is tagged', async () => {
+    const github = new FakeReleaseCore();
+    const infrastructure = new FakeInfrastructure();
+    infrastructure.tagError = Object.assign(new Error('Resource not accessible by integration'), { status: 403 });
+    const result = await publishVersion(CONFIG, clients(github, new FakeNpm(), new FakeDocs(), infrastructure), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'stopped');
+    assert.match(result.problems[0]!, /GitHub refused the tag v2\.1\.5 in opencrvs\/infrastructure \(403\): the Factory GitHub App needs Contents: write there\. Nothing is tagged\./);
+    assert.deepEqual(github.calls, []);
+    assert.deepEqual(infrastructure.calls, []);
+  });
+
+  test('stops before the tag when the release of infrastructure has a problem', async () => {
+    const github = new FakeReleaseCore();
+    const infrastructure = new FakeInfrastructure();
+    infrastructure.canRead = false;
+    const unreadable = await publishVersion(CONFIG, clients(github, new FakeNpm(), new FakeDocs(), infrastructure), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(unreadable.status === 'stopped' && unreadable.problems.some(problem => problem.includes('cannot read opencrvs/infrastructure')));
+    assert.deepEqual(github.calls, []);
+  });
+
+  test('a second call after the release of core finishes the release of infrastructure', async () => {
+    const github = new FakeReleaseCore();
+    github.releases.set('v2.1.5', { url: 'https://github.com/opencrvs/opencrvs-core/releases/tag/v2.1.5', body: 'Notes' });
+    const infrastructure = new FakeInfrastructure();
+    const result = await publishVersion(CONFIG, clients(github, new FakeNpm(), new FakeDocs(), infrastructure), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'released' && result.alreadyReleased);
+    assert.equal(result.infrastructure.status, 'released');
+    assert.deepEqual(infrastructure.calls, ['tag v2.1.5 infra-21x', 'publish 25']);
   });
 
   test('stops before the tag when a ticket is not done', async () => {

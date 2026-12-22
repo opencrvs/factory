@@ -34,6 +34,7 @@ export class ReleaseIntegration implements FactoryIntegration {
       boardKey,
       repository: repositoryName(config.repository),
       documentationRepository: repositoryName(config.documentationRepository),
+      infrastructureRepository: repositoryName(config.infrastructure),
       projects: config.projects.map(project => `${project.name}: ${project.owner}/${project.number}`),
       toolkitWorkflow: config.toolkit.workflow,
     };

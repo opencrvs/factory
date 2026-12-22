@@ -19,6 +19,8 @@ export interface ReleaseConfig {
   repository: RepositoryRef;
   /** The repository of the release notes, for example opencrvs/documentation. */
   documentationRepository: RepositoryRef;
+  /** The repository of the infrastructure. Each release has the tag vX.Y.Z and a release there too (see infrastructure.ts). */
+  infrastructure: RepositoryRef;
   /** A ticket is done when its Status is `doneStatus` on each of these projects. */
   projects: ReleaseProject[];
   doneStatus: string;
@@ -40,6 +42,7 @@ export interface ReleaseConfig {
 export const RELEASE_CONFIG: ReleaseConfig = {
   repository: { owner: 'opencrvs', repo: 'opencrvs-core' },
   documentationRepository: { owner: 'opencrvs', repo: 'documentation' },
+  infrastructure: { owner: 'opencrvs', repo: 'infrastructure' },
   projects: [
     { name: 'IET', owner: 'opencrvs', number: 14 },
     { name: 'Core', owner: 'opencrvs', number: 4 },

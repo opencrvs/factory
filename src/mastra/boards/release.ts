@@ -78,13 +78,17 @@ export function releaseInstructions(config: ReleaseConfig): Record<'prepare' | '
  * - Waiting for go: a person reads the report. The move to Release is the go.
  * - Release: the factory starts the toolkit publish, a person approves
  *   npm-publish, and the workflow pins countryconfig-template on the branch.
- *   Then the factory tags the head of the branch, publishes the release with
- *   the changelog section as its notes, closes each ticket of the milestone
- *   and the milestone, and opens the release notes pull request. The toolkit
- *   publish and the tag stop when the branch changed after the release pull
- *   request, except for the pin of the toolkit.
- * - Verify: the factory checks the workflows of the tag and the published
- *   packages, and drafts the announcement. It changes nothing.
+ *   Then the factory tags the head of release/X.Y.x in opencrvs/infrastructure
+ *   and in opencrvs-core, publishes both releases (core with its changelog
+ *   section as its notes), closes each ticket of the milestone and the
+ *   milestone, and opens the release notes pull request. The toolkit publish
+ *   and the tags stop when the branch changed after the release pull request,
+ *   except for the pin of the toolkit, when a chart, an image tag of the
+ *   charts or a Tiltfile default does not have the version, or when the
+ *   release of infrastructure is not ready.
+ * - Verify: the factory checks the workflows of the tag, the published
+ *   packages and the release of infrastructure, and drafts the announcement.
+ *   It changes nothing.
  * - Follow-up: people merge the release notes pull request, publish the
  *   security advisories, post the announcement and close the release issue.
  *
@@ -118,14 +122,14 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
       {
         key: prepare,
         name: 'Prepare',
-        description: `The factory checks the version, the branch and its version files, the Status of each ticket of the milestone on the ${projects} projects, the changelog, CI and the toolkit. It changes nothing.`,
+        description: `The factory checks the version, the branch and its version files, the Status of each ticket of the milestone on the ${projects} projects, the changelog, the release of opencrvs/infrastructure, CI and the toolkit. It changes nothing.`,
         kind: 'working',
         runner: { skill: 'opencrvs-release-prepare', context: 'release', instructions: instructions.prepare },
         autoStart: true,
         nextPhases: [intake, releasePullRequest, needsPerson, canceled],
         outcomes: [
           { key: 'ready', label: 'Every check passed; the factory opens the release pull request', to: releasePullRequest },
-          { key: 'blocked', label: 'A ticket, the changelog, CI or the toolkit is not ready', to: needsPerson },
+          { key: 'blocked', label: 'A ticket, the changelog, a version file, infrastructure, CI or the toolkit is not ready', to: needsPerson },
           { key: 'rest', label: 'The issue is not a correct release issue', to: intake },
         ],
       },
@@ -164,7 +168,7 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
         key: release,
         name: 'Release',
         description:
-          'The factory publishes the toolkit (a person approves npm-publish), tags vX.Y.Z on the head of release/X.Y.x, publishes the release with the changelog section as its notes, closes the tickets and the milestone, and opens the release notes pull request.',
+          'The factory publishes the toolkit (a person approves npm-publish), tags vX.Y.Z on the head of release/X.Y.x in opencrvs/infrastructure and opencrvs-core, publishes both releases, closes the tickets and the milestone, and opens the release notes pull request.',
         kind: 'working',
         runner: { skill: 'opencrvs-release', context: 'release', instructions: instructions.release },
         autoStart: true,
@@ -178,7 +182,7 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
       {
         key: verify,
         name: 'Verify',
-        description: 'The factory checks the workflows of the tag, the images, the npm packages and their dist-tag, the release notes and the next patch, and drafts the announcement. It changes nothing.',
+        description: 'The factory checks the workflows of the tag, the images, the npm packages and their dist-tag, the release notes, the release of opencrvs/infrastructure and the next patch, and drafts the announcement. It changes nothing.',
         kind: 'working',
         runner: { skill: 'opencrvs-release-verify', context: 'release', instructions: instructions.verify },
         autoStart: true,

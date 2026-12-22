@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { FakeDocs } from '../hotfix/test-support.ts';
 import type { BoundCard } from '../hotfix/tools.ts';
 import { publishTool, pullRequestTool, releaseCardOf, scopeTool, toolkitPublishTool, type ReleaseToolsOptions } from './tools.ts';
-import { CONFIG, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
+import { CONFIG, FakeInfrastructure, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
 
 const CARD: BoundCard = {
   board: 'release',
@@ -15,8 +15,8 @@ const CARD: BoundCard = {
   issueUrl: `https://github.com/opencrvs/opencrvs-core/issues/${RELEASE_ISSUE}`,
 };
 
-function options(github = new FakeReleaseCore()): ReleaseToolsOptions {
-  return { config: CONFIG, github, docs: new FakeDocs(), npm: new FakeNpm(), boardKey: 'release', phases: { release: 'release', releasePullRequest: 'release-pr' }, cardOf: async () => CARD };
+function options(github = new FakeReleaseCore(), infrastructure = new FakeInfrastructure()): ReleaseToolsOptions {
+  return { config: CONFIG, github, docs: new FakeDocs(), npm: new FakeNpm(), infrastructure, boardKey: 'release', phases: { release: 'release', releasePullRequest: 'release-pr' }, cardOf: async () => CARD };
 }
 
 describe('the release tools', () => {
@@ -54,6 +54,8 @@ describe('the release tools', () => {
   test('leave the release issue of the card out of the scope', async () => {
     const scope = await scopeTool(options(), CARD, '2.1.5');
     assert.ok(!scope.tickets.some(ticket => ticket.number === RELEASE_ISSUE));
+    // The scope tool also reads the release of infrastructure.
+    assert.equal(scope.infrastructure?.repository, 'opencrvs/infrastructure');
     // Without a release card, the release issue is a ticket, and it is not done.
     const other = await scopeTool(options(), null, '2.1.5');
     assert.ok(other.tickets.some(ticket => ticket.number === RELEASE_ISSUE && !ticket.done));

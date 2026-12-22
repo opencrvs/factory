@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { CONFIG, FakeNpm, FakeReleaseCore, tiltfile } from './test-support.ts';
+import { CONFIG, FakeInfrastructure, FakeNpm, FakeReleaseCore, tiltfile } from './test-support.ts';
 import { publishToolkit, readToolkitStatus } from './toolkit.ts';
 
 const RUN = { id: 7, url: 'https://github.com/opencrvs/opencrvs-core/actions/runs/7', title: 'Publish 2.1.5 from release/2.1.x', createdAt: '2026-12-21T10:00:00Z' };
@@ -99,6 +99,18 @@ describe('publishToolkit', () => {
     assert.equal(changed.status, 'stopped');
     assert.match(changed.message, /changed after the release pull request #14900 merged \(CHANGELOG\.md\)/);
     assert.deepEqual(github.calls, []);
+  });
+
+  test('publishes nothing while the release of infrastructure has a problem, which would stop the tag after it', async () => {
+    const infrastructure = new FakeInfrastructure();
+    infrastructure.files.set('infra-21x:package.json', JSON.stringify({ version: '2.1.4' }));
+    const github = beforePublish();
+    const blocked = await publishToolkit(CONFIG, { github, npm: new FakeNpm().withoutRelease(), infrastructure }, '2.1.5');
+    assert.ok(blocked.status === 'stopped');
+    assert.match(blocked.message, /opencrvs\/infrastructure has the version 2\.1\.4, not 2\.1\.5/);
+    assert.deepEqual(github.calls, []);
+    // With the infrastructure ready, it starts.
+    assert.equal((await publishToolkit(CONFIG, { github: beforePublish(), npm: new FakeNpm().withoutRelease(), infrastructure: new FakeInfrastructure() }, '2.1.5')).status, 'started');
   });
 
   test('stops when the branch is not at the version', async () => {

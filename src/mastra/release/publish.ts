@@ -1,6 +1,7 @@
 import { changelogSection, openReleaseNotesPullRequest, type DocsGithub, type ReleaseNotesResult } from '../hotfix/release.ts';
 import { branchOf, compareVersions, formatVersion, parseVersion, type ReleaseConfig, type Version } from './config.ts';
-import type { NpmRegistry, ReleaseBoardGithub } from './github.ts';
+import type { InfrastructureGithub, NpmRegistry, ReleaseBoardGithub } from './github.ts';
+import { finishInfrastructure, publishInfrastructure, tagInfrastructure, type InfrastructureReleaseResult } from './infrastructure.ts';
 import { readScope, type ReleaseScope } from './scope.ts';
 import { readToolkitStatus, type ToolkitStatus } from './toolkit.ts';
 
@@ -98,6 +99,8 @@ export type PublishResult =
       latest: boolean | null;
       /** An earlier call published the release. This call only did the steps after it. */
       alreadyReleased: boolean;
+      /** The release of opencrvs/infrastructure for the version. */
+      infrastructure: InfrastructureReleaseResult;
       milestone: MilestoneCloseResult;
       releaseNotes: ReleaseNotesResult;
     };
@@ -106,6 +109,7 @@ export interface PublishClients {
   github: ReleaseBoardGithub;
   docs: DocsGithub;
   npm: NpmRegistry;
+  infrastructure: InfrastructureGithub;
 }
 
 /** True when no released version is newer than `version`: then GitHub shows its release as the latest. */
@@ -118,8 +122,8 @@ const ORIGIN = 'when a person released it from the release board';
 /**
  * Releases a version from the release board:
  * 1. checks again what Prepare checked (release_scope): the kind, the branch
- *    version and its version files, the tickets of the milestone and the
- *    changelog section,
+ *    version and its version files, the tickets of the milestone, the
+ *    changelog section and the release of opencrvs/infrastructure,
  * 2. checks that people merged the release pull request and that the branch
  *    did not change after it except for the pin of the toolkit, so that the
  *    tag goes on what people reviewed, and that the changelog section is not
@@ -127,15 +131,21 @@ const ORIGIN = 'when a person released it from the release board';
  * 3. checks that the toolkit is on npm and that countryconfig-template at the
  *    head of the branch pins it, and that the draft release vX.Y.Z exists,
  * 4. asks for a confirmation when pull requests into the branch are open,
- * 5. makes the tag on the head of release/X.Y.x and publishes the draft
- *    release with the changelog section as its notes,
+ * 5. makes the tag vX.Y.Z of opencrvs/infrastructure on the head of its
+ *    release/X.Y.x, then the tag of core on the head of release/X.Y.x, and
+ *    publishes the draft release of core with the changelog section as its
+ *    notes, then the draft release of infrastructure,
  * 6. closes the tickets of the milestone and the milestone,
  * 7. opens the release notes pull request in the documentation repository.
  *
- * When the release is already published, it does only steps 6 and 7, so a
- * second call finishes what a first call did not. It never merges a pull
- * request. init-release.yml starts the next patch when the release is
- * published.
+ * The tag of infrastructure comes first: when the release of core is
+ * published, init-release.yml moves the branch of infrastructure to the next
+ * patch. When GitHub refuses it, nothing is tagged.
+ *
+ * When the release is already published, it does only the release of
+ * infrastructure and steps 6 and 7, so a second call finishes what a first
+ * call did not. It never merges a pull request. init-release.yml starts the
+ * next patch when the release is published.
  */
 export async function publishVersion(
   config: ReleaseConfig,
@@ -146,7 +156,7 @@ export async function publishVersion(
   if (!version) return { status: 'stopped', version: input.version, problems: [`${input.version} is not a release version X.Y.Z.`] };
   const text = formatVersion(version);
   const tag = `v${text}`;
-  const { github, docs } = clients;
+  const { github, docs, infrastructure } = clients;
 
   const existing = await github.publishedRelease(tag);
   if (existing) {
@@ -159,12 +169,13 @@ export async function publishVersion(
       releaseUrl: existing.url,
       latest: null,
       alreadyReleased: true,
+      infrastructure: await finishInfrastructure(config, infrastructure, text),
       milestone: await closeMilestone(config, github, { version: text, tag, releaseUrl: existing.url, releaseIssue: input.releaseIssue }),
       releaseNotes: await openReleaseNotesPullRequest(config, docs, { version: text, notes }, ORIGIN),
     };
   }
 
-  const scope: ReleaseScope = await readScope(config, github, { version: text, releaseIssue: input.releaseIssue });
+  const scope: ReleaseScope = await readScope(config, github, { version: text, releaseIssue: input.releaseIssue }, infrastructure);
   const problems = [...scope.problems];
   if (scope.released) problems.push(`The tag ${tag} exists, but its release is not published. A person checks the tag and the draft release.`);
   if (!scope.released && !scope.releasePullRequest.reviewed) problems.push(scope.releasePullRequest.problem ?? 'People did not merge the release pull request.');
@@ -174,7 +185,7 @@ export async function publishVersion(
   if (toolkit.head && scope.branch.head && toolkit.head !== scope.branch.head) problems.push(`The head of ${branchOf(version)} moved during the checks. Call release_publish again.`);
   const draft = await github.draftRelease(tag);
   if (!draft) problems.push(`There is no draft release ${tag}. init-release.yml makes it when the previous release is published, or a person runs it with ${text} for a new line.`);
-  if (problems.length > 0 || !draft || !scope.branch.head) return { status: 'stopped', version: text, problems };
+  if (problems.length > 0 || !draft || !scope.branch.head || !scope.infrastructure) return { status: 'stopped', version: text, problems };
 
   if (scope.openPullRequests.length > 0 && !input.confirmOpenPullRequests) {
     return {
@@ -185,6 +196,8 @@ export async function publishVersion(
     };
   }
 
+  const refused = await tagInfrastructure(infrastructure, scope.infrastructure);
+  if (refused) return { status: 'stopped', version: text, problems: [refused] };
   const notes = changelogSection((await github.fileAt('CHANGELOG.md', scope.branch.head)) ?? '', text) ?? '';
   const sha = scope.branch.head;
   await github.createTag(tag, sha);
@@ -199,6 +212,7 @@ export async function publishVersion(
     releaseUrl: published.url,
     latest,
     alreadyReleased: false,
+    infrastructure: await publishInfrastructure(infrastructure, scope.infrastructure),
     milestone: await closeMilestone(config, github, { version: text, tag, releaseUrl: published.url, releaseIssue: input.releaseIssue }),
     releaseNotes: await openReleaseNotesPullRequest(config, docs, { version: text, notes }, ORIGIN),
   };
