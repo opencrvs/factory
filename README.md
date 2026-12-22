@@ -2,38 +2,41 @@
 
 ## The boards
 
-The factory has four boards. The code in `src/mastra/boards/` defines them, and each start of the server writes them into every project with `factory.upsertBoard()`. So a change to a board in the Factory UI is lost at the next start: change the board in the code. See [Change the factory](#change-the-factory).
+The factory has four boards. They are defined in code in `src/mastra/boards/`. Every time the server starts, it writes these boards into every project with `factory.upsertBoard()`. This means any change you make to a board in the Factory UI is lost at the next restart. Always change boards in the code. See [Change the factory](#change-the-factory).
 
-| Board | Key | Code | Takes |
+| Board | Key | Code | What goes on it |
 | --- | --- | --- | --- |
-| [Main](#the-main-board) | `work` | `boards/main.ts` | The issues of people. |
-| [Automations](#the-automations-board) | `automations` | `boards/automations.ts` | The issues that the automated inputs file, such as flaky E2E tests, and the Trivy issues of opencrvs/security. |
-| [Release](#the-release-board) | `release` | `boards/release.ts`, `release/` | The issues "Release X.Y.Z" of opencrvs-core, with the label `release`. |
-| [Hotfix](#the-hotfix-board) | `hotfix` | `boards/hotfix.ts`, `hotfix/` | The issues with a label `hotfix:<line>`, in opencrvs-core and in opencrvs/security. Only with `FACTORY_HOTFIX_LINES`. |
+| [Main](#the-main-board) | `work` | `boards/main.ts` | Issues for the minor release we are building now. A person adds each issue to the board by hand. |
+| [Automations](#the-automations-board) | `automations` | `boards/automations.ts` | Issues that the factory files by itself, such as flaky E2E tests, and Trivy issues from opencrvs/security. |
+| [Release](#the-release-board) | `release` | `boards/release.ts`, `release/` | A release issue, such as `Release 2.1.5` with the label `release`. Creating it starts the release pipeline. |
+| [Hotfix](#the-hotfix-board) | `hotfix` | `boards/hotfix.ts`, `hotfix/` | Issues with a label such as `hotfix:2.0.x`, in opencrvs-core and opencrvs/security. The board exists only when `FACTORY_HOTFIX_LINES` is set. |
 
 ```mermaid
-flowchart LR
-  person[Issue of a person] --> main[Main board]
-  input[Automated input, such as flaky-e2e] -->|fileFinding| bot[Issue of opencrvs-factory bot] --> automations[Automations board]
-  trivy[Issue of opencrvs/security with the label trivy] --> automations
-  releaseIssue[Issue Release X.Y.Z with the label release] --> release[Release board]
-  hotfixIssue[Issue with a label hotfix:line] --> hotfix[Hotfix board]
-  securityIssue[Issue of opencrvs/security with a label hotfix:line] --> hotfix
+flowchart TD
+  start([A new issue]) --> q1{"Did an automated check file it? For example flaky-e2e or a Trivy scan"}
+  q1 -->|yes| automations[Automations board]
+  q1 -->|no| q2{"Is it a release issue, for example Release 2.1.5 with the label release?"}
+  q2 -->|yes| release["Release board: starts the release pipeline"]
+  q2 -->|no| q3{"Does it fix a release line that is already out? It has a label such as hotfix:2.0.x"}
+  q3 -->|yes| q4{"Is it a vulnerability that is not public yet, filed in opencrvs/security?"}
+  q4 -->|yes| security["Hotfix board, security mode"]
+  q4 -->|no| hotfix[Hotfix board]
+  q3 -->|no| main["Main board: a person adds it when it is for the minor release we are building now"]
 ```
 
-The intake routes send each issue to its board. They are project data, not code: set them in the Factory UI (Settings › Work Intake) or with `POST /web/factory/projects/<project>/intake-routes`, and check each one with `POST .../intake/test`.
+Intake routes decide which board an issue goes to. They are stored in the project, not in the code. Set them in the Factory UI (Settings › Work Intake) or with `POST /web/factory/projects/<project>/intake-routes`. Test each route with `POST .../intake/test`.
 
-In the diagrams below:
+How to read the diagrams:
 
-- A rectangle is a working stage: an agent does the work.
-- A rounded box is a resting stage: the card waits for a person or for GitHub.
-- A thick arrow is a move that only a person makes.
+- A rectangle is a stage where an agent works.
+- A rounded box is a stage where the card waits for a person or for GitHub.
+- A thick arrow is a step that only a person can take.
 
-On every board, people review and merge every pull request. The factory never merges a pull request. A person can move a card to any stage that its stage allows, at any time.
+On every board, people review and merge all pull requests. The factory never merges a pull request. A person can move a card to another stage at any time, if the board allows that move.
 
 ### The Main board
 
-The Main board takes the issues of people. It is Factory's Work board with no Triage. No stage starts on its own, and a person approves every plan.
+The Main board is for everyday work on the minor release we are building now. A person picks an issue for that release and adds it to the board. This board is Factory's standard Work board without the Triage stage. Nothing starts by itself, and a person must approve every plan.
 
 ```mermaid
 flowchart LR
@@ -45,21 +48,25 @@ flowchart LR
   intake & planning & execute & review -.-> canceled([Canceled])
 ```
 
-1. **Intake**: a new issue waits here. A person starts the work.
-2. **Planning**: the agent writes a plan. A person approves it, or asks for changes.
-3. **Building**: the agent makes the change and opens the pull request. It asks the person who approved the work to review it (`approver-review.ts`).
-4. **Review**: the agent reviews the pull request. When it requests changes, the card goes back to Building.
+1. **Intake**: the issue waits here until a person starts the work.
+2. **Planning**: the agent writes a plan. A person approves it or asks for changes.
+3. **Building**: the agent makes the change and opens a pull request. It asks the person who approved the plan to review it (`approver-review.ts`).
+4. **Review**: the agent reviews the pull request. If it asks for changes, the card goes back to Building.
 5. **Done**: a person merged the pull request.
 
-Building and Review have one instruction of our own (`MAIN_INSTRUCTIONS`): write and check each `CHANGELOG.md` entry of opencrvs-core with the skill `opencrvs-changelog`.
+In Building and Review, the agent also writes and checks the `CHANGELOG.md` entries of opencrvs-core with the skill `opencrvs-changelog` (`MAIN_INSTRUCTIONS`).
 
-With `FACTORY_ISSUE_PROJECT` (for example `opencrvs/4`), a worker (`issue-status.ts`) sets the Status of the issue on that project: In Development when the card enters Building, In Code Review when the pull request is ready for review, and Ready for release when it merges.
+If `FACTORY_ISSUE_PROJECT` is set (for example `opencrvs/4`), the factory also updates the Status of the issue on that GitHub project (`issue-status.ts`):
+
+- In Development, when the card enters Building.
+- In Code Review, when the pull request is ready for review.
+- Ready for release, when the pull request is merged.
 
 ### The Automations board
 
-The Automations board takes the issues that the automated inputs file. An input finds problems and files each one with the tool `fileFinding` (`findings/`), as the GitHub App `opencrvs-factory[bot]`. It uses no model. The only input now is flaky-e2e (`flaky-e2e/`), which runs once a day.
+The Automations board is for issues that the factory finds and files by itself. Automated checks look for problems, and file each problem as an issue with the tool `fileFinding` (`findings/`). The issue author is the GitHub App `opencrvs-factory[bot]`. These checks do not use an AI model. Today there is one check, flaky-e2e (`flaky-e2e/`), which runs once a day. Trivy issues from opencrvs/security also come to this board (see [Trivy issues](#trivy-issues)).
 
-Each working stage starts on its own, and Planning approves its own plan. So a card goes from Triage to an open pull request with no approval from a person. A person merges the pull request.
+On this board, every stage starts by itself and the agent approves its own plan. A card goes all the way to an open pull request without a person. A person still reviews and merges the pull request.
 
 ```mermaid
 flowchart LR
@@ -77,28 +84,28 @@ flowchart LR
   needsPerson ==>|a person decides| intake
 ```
 
-1. **Intake**: the card waits for the input gate (`input-gate.ts`). The gate starts the oldest cards of an input while that input has fewer than `FACTORY_INPUT_MAX_ACTIVE` (default 1) active cards. A card is active in a working stage, and in any stage while it has an open pull request. To start a card, the gate adds the label `factory:start`, and an intake route moves the card to Triage. `FACTORY_INPUTS_OFF` keeps the cards of an input (or `all`) in Intake.
-2. **Triage** (`opencrvs-triage`): the agent checks the issue. It can close it as already fixed, or as a duplicate.
-3. **Root cause** (`opencrvs-root-cause`): the agent reproduces the problem with a failing test, and finds the cause.
-4. **Planning**: the agent writes the plan, approves it, and posts it as a comment on the issue.
-5. **Building**: the agent makes the fix and opens the pull request. It writes the description with `opencrvs-pr-description`.
-6. **Review**: the agent reviews the pull request with `opencrvs-review-checklist`. From the second review that requests changes, the card goes to Needs a person, not back to Building.
-7. **Needs a person**: an agent could not go on. A person decides what happens next.
+1. **Intake**: the card waits here. The input gate (`input-gate.ts`) makes sure that each check has only a few cards in progress at a time: at most `FACTORY_INPUT_MAX_ACTIVE` (default 1). A card counts as in progress while an agent works on it, or while it has an open pull request. When there is room, the gate adds the label `factory:start` to the oldest waiting issue, and an intake route moves the card to Triage. To stop a check, add its name (or `all`) to `FACTORY_INPUTS_OFF`. Its cards then stay in Intake.
+2. **Triage** (`opencrvs-triage`): the agent looks at the issue. It can close it if the problem is already fixed or is a duplicate.
+3. **Root cause** (`opencrvs-root-cause`): the agent reproduces the problem with a failing test and finds the cause.
+4. **Planning**: the agent writes a plan, approves it, and posts it as a comment on the issue.
+5. **Building**: the agent makes the fix and opens a pull request. It writes the description with `opencrvs-pr-description`.
+6. **Review**: the agent reviews the pull request with `opencrvs-review-checklist`. The first time it asks for changes, the card goes back to Building. The second time, the card goes to Needs a person.
+7. **Needs a person**: the agent could not continue. A person decides what to do next.
 
-Each stage follows a learning rule: when a missing or wrong fact cost time, the agent writes it in the most specific context file (`AGENTS.md`, `CONTEXT.md`, `docs/coding-standards/`, `docs/adr/` or `.claude/skills/`), in the same pull request.
+The agents also learn as they go. When a missing or wrong fact cost them time, they add the fact to the best matching docs file (`AGENTS.md`, `CONTEXT.md`, `docs/coding-standards/`, `docs/adr/` or `.claude/skills/`) in the same pull request.
 
-The issues of the inputs have no `source:` or `kind:` labels. The intake routes find them by their author, the input gate reads their input from the findings table, and the agents read their kind in the section `## Source` of the body.
+These issues have no `source:` or `kind:` labels. The intake routes recognise them by their author. The input gate looks up which check filed an issue in the findings table. The agents read the kind of problem in the `## Source` section of the issue.
 
-#### The Trivy issues
+#### Trivy issues
 
-The workflow `trivy-scan.yml` in `opencrvs/security` scans opencrvs-core and its images, and files one issue for each fix, with the label `trivy`. These issues are an input with the name `trivy`, but fileFinding does not file them. So the factory knows them by their repository and their label (`trivy/issues.ts`), and not by their author.
+The workflow `trivy-scan.yml` in `opencrvs/security` scans opencrvs-core and its images. It files one issue for each fix, with the label `trivy`. The factory treats these issues as a check called `trivy`. Because `fileFinding` does not file them, the factory recognises them by their repository and label (`trivy/issues.ts`), not by their author.
 
-- The input gate starts them as the cards of every other input. `FACTORY_INPUTS_OFF=trivy` keeps them in Intake.
-- The skill `opencrvs-trivy` has their rules for each stage. The issue is private and the pull request in opencrvs-core is public, so the pull request gives only facts that are public already.
-- Triage sends a card to **Needs a person** when a person without a login can reach the vulnerability, before anything is public. It leaves a card in Intake when Renovate has a pull request for the same update.
-- `trivy/rules.ts` attaches the pull request in opencrvs-core to the card. Without it, the pull request gets a card of its own on the Main board, because the issue is in another repository.
+- The input gate starts them like any other check. `FACTORY_INPUTS_OFF=trivy` keeps them in Intake.
+- The skill `opencrvs-trivy` has the rules for each stage. The issue is private, but the pull request in opencrvs-core is public. So the pull request only mentions facts that are already public.
+- If anyone can reach the vulnerability without logging in, Triage sends the card to **Needs a person** before anything becomes public. If Renovate already has a pull request for the same update, Triage leaves the card in Intake.
+- `trivy/rules.ts` attaches the opencrvs-core pull request to the card. Without this rule, the pull request would get its own card on the Main board, because it is in a different repository than the issue.
 
-An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Without them, no Trivy issue reaches the board. Check each route with `POST .../intake/test`.
+An admin must add these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Without them, no Trivy issue reaches the board. Test each route with `POST .../intake/test`.
 
 ```json
 { "name": "Trivy issues go to the Automations board", "on": ["work_item.opened"],
@@ -116,9 +123,11 @@ An admin adds these intake routes to the project (`POST /web/factory/projects/<p
 
 ### The Release board
 
-The Release board runs the patch and minor releases of opencrvs-core, together with the release of opencrvs/infrastructure. A person opens an issue "Release X.Y.Z" with the label `release`. The tickets of the release are the issues of the milestone X.Y.Z. They stay on their own boards.
+The Release board runs patch and minor releases of opencrvs-core, together with the matching release of opencrvs/infrastructure.
 
-All agent stages use one session (the context `release`), so Release knows what Prepare found.
+To start a release, create an issue in opencrvs-core called `Release X.Y.Z` (for example `Release 2.1.5`) and give it the label `release`. This puts the issue on the Release board and starts the release pipeline. The tickets in the release are the issues in the GitHub milestone `X.Y.Z`. Those tickets stay on their own boards.
+
+All agent stages on this board share one session, so the agent in Release remembers what it found in Prepare.
 
 ```mermaid
 flowchart LR
@@ -127,30 +136,33 @@ flowchart LR
   prepare -->|blocked| needsPerson([Needs a person])
   releasePr -->|opened| waitingForReview([Waiting for review])
   waitingForReview -->|people merge the release pull request| waitingForGo([Waiting for go])
-  waitingForReview -->|closed with no merge| needsPerson
+  waitingForReview -->|closed without merging| needsPerson
   waitingForGo ==>|a person gives the go| release[Release]
   release -->|released| verify[Verify]
   release -->|stopped| needsPerson
-  verify -->|verified| followUp([Follow-up])
-  verify -->|failed| needsPerson
+  verify -->|all checks pass| followUp([Follow-up])
+  verify -->|a check fails| needsPerson
   followUp ==>|a person| done([Done])
-  needsPerson ==>|a person fixes the cause| prepare
+  needsPerson ==>|a person fixes the problem| prepare
 ```
 
-1. **Prepare** (`opencrvs-release-prepare`): the agent checks the release and changes nothing:
-   - the version and the branch `release/X.Y.x`,
-   - the version files that `init-release.yml` bumps: `version` and `appVersion` of each `charts/*/Chart.yaml`, the image tags in the `values.yaml` of the charts, and the defaults of the countryconfig-template Tiltfile (`release/scope.ts`),
-   - the Status of each ticket on the IET (opencrvs/14) and Core (opencrvs/4) projects. A ticket is done when its Status is Completed on both,
-   - the changelog section, CI and the toolkit,
-   - the release of opencrvs/infrastructure: its branch, its `package.json`, its version files (`release/infrastructure-versions.ts`), its changelog section and its draft release.
+1. **Prepare** (`opencrvs-release-prepare`): the agent checks that the release is ready. It does not change anything. It checks:
+   - the version and the branch `release/X.Y.x`.
+   - the version files. These are the files that `init-release.yml` updates when a release line starts: `version` and `appVersion` in each `charts/*/Chart.yaml`, the image tags in the `values.yaml` files of the charts, and the default versions in the countryconfig-template Tiltfile (`release/scope.ts`).
+   - the Status of each ticket on the IET (opencrvs/14) and Core (opencrvs/4) projects. A ticket is done when its Status is Completed on both.
+   - the changelog section, CI and the toolkit.
+   - the opencrvs/infrastructure release: its branch, `package.json`, version files (`release/infrastructure-versions.ts`), changelog section and draft release.
 
-   A missing changelog entry does not block Prepare.
-2. **Release pull request** (`opencrvs-release-pull-request`): the agent writes an entry for each done ticket that has none, and commits it on `release-pr/X.Y.Z` from the head of `release/X.Y.x` with the tool `release_pull_request`. It never writes a Security entry, and never changes an entry of people. With no missing entry, the commit is empty: there is always a pull request in which people review the changelog and the changes of the release. The agent opens the pull request with `gh pr create`, so that Factory links it to the card.
-3. **Waiting for review**: people review and merge the release pull request. `release/rules.ts` attaches the pull request to the card, and moves the card to Waiting for go when it merges.
-4. **Waiting for go**: only a person moves the card to Release. That move is the go.
-5. **Release** (`opencrvs-release`): see the diagram below. The toolkit publish and the tags stop when the branch changed after the merge of the release pull request (except for the pin commit of the toolkit), when a version file does not have the version, or when the release of infrastructure is not ready.
-6. **Verify** (`opencrvs-release-verify`): the agent checks the workflows of the tag, the images, the npm packages, the release notes and the release of infrastructure, and drafts the announcement. It changes nothing.
-7. **Follow-up**: people merge the release notes pull request, publish the security advisories, post the announcement and close the release issue.
+   A missing changelog entry does not stop Prepare. The next stage adds it.
+2. **Release pull request** (`opencrvs-release-pull-request`): the agent writes a changelog entry for each done ticket that does not have one. It never writes a Security entry and never changes an entry that a person wrote. The tool `release_pull_request` commits the entries to a new branch `release-pr/X.Y.Z`, made from the latest `release/X.Y.x`. If no entries are missing, the commit is empty. Either way, there is always a pull request, so people can review the changelog and the changes in the release. The agent opens the pull request with `gh pr create`, so that Factory links it to the card.
+3. **Waiting for review**: people review and merge the release pull request. `release/rules.ts` links the pull request to the card, and moves the card to Waiting for go when the pull request is merged.
+4. **Waiting for go**: only a person can move the card to Release. That move is the "go" for the release.
+5. **Release** (`opencrvs-release`): the agent publishes the release. See the diagram below. It stops before publishing the toolkit or creating tags if any of these is true:
+   - someone changed the release branch after the release pull request was merged (the toolkit pin commit is allowed).
+   - a version file does not have the release version.
+   - the opencrvs/infrastructure release is not ready.
+6. **Verify** (`opencrvs-release-verify`): the agent checks the workflows that ran on the tag, the images, the npm packages, the release notes and the infrastructure release. It also drafts the release announcement. It does not change anything.
+7. **Follow-up**: people merge the release notes pull request, publish any security advisories, post the announcement and close the release issue.
 
 ```mermaid
 sequenceDiagram
@@ -164,20 +176,22 @@ sequenceDiagram
   Agent->>Actions: starts publish-toolkit-to-npm.yml
   Person->>Actions: approves the npm-publish environment
   Actions->>Core: pins countryconfig-template on release/X.Y.x
-  Agent->>Infra: tags vX.Y.Z on the head of its release branch
-  Agent->>Core: tags vX.Y.Z on the head of release/X.Y.x
-  Note over Agent,Core: publishes the draft releases of both, core with its changelog section
-  Agent->>Core: closes each done ticket and the milestone
+  Agent->>Infra: tags vX.Y.Z on the latest commit of its release branch
+  Agent->>Core: tags vX.Y.Z on the latest commit of release/X.Y.x
+  Note over Agent,Core: publishes both draft releases, core with its changelog section
+  Agent->>Core: closes each done ticket, then the milestone
   Agent->>Docs: opens the release notes pull request
 ```
 
-The tag of infrastructure comes first, because `init-release.yml` of core moves the branch of infrastructure to the next patch when the release of core is published, and create-countryconfig uses vX.Y.Z only when the tag exists in both repositories. A ticket that is not done stays open, and then the milestone stays open too.
+The agent tags opencrvs/infrastructure first. When the core release is published, `init-release.yml` in core moves the infrastructure branch on to the next patch version. Also, create-countryconfig only uses vX.Y.Z when that tag exists in both repositories.
 
-The tools are in `release/`. They refuse a call that changes something from a session that does not work a release card in the right stage. The factory writes only the branches `release-pr/...` in opencrvs-core. To start the workflow, the GitHub App needs Actions: write. Without it, the tool tells the agent to ask a person to start the workflow by hand.
+A ticket that is not done stays open, and so does the milestone.
+
+The tools for this board are in `release/`. A tool that changes something only works for the agent of a release card in the right stage. In opencrvs-core, the factory only writes to `release-pr/...` branches. To start the toolkit workflow, the GitHub App needs the permission Actions: write. Without it, the agent asks a person to start the workflow by hand.
 
 ### The Hotfix board
 
-The Hotfix board runs the hotfix process for opencrvs-core. `FACTORY_HOTFIX_LINES` turns it on. `index.ts` writes it only when the lines and their branches pass the check at start.
+The Hotfix board runs hotfixes for opencrvs-core: a fix to an older release line that is already out. It is on only when `FACTORY_HOTFIX_LINES` is set (for example `2.0.x,2.1.x`). At start, `index.ts` checks that these lines and their branches exist. If they do not, the board is not written.
 
 ```mermaid
 flowchart LR
@@ -185,13 +199,15 @@ flowchart LR
   check -->|wrong version label| canceled([Canceled])
   check -->|correct| planning[Planning, approves its own plan]
   planning --> execute[Building]
-  execute -->|original pull request| review[Review]
+  execute -->|opens the original pull request| review[Review]
   review -->|changes requested| execute
   review ==>|a person merges the original pull request| forwardMerge[Forward merge]
-  forwardMerge -->|forward-merge pull requests open| merging([Waiting for merges])
+  forwardMerge -->|forward-merge pull requests are open| merging([Waiting for merges])
   merging -->|every pull request is merged| done([Done])
-  merging -->|a pull request is closed with no merge| needsPerson([Needs a person])
+  merging -->|a pull request is closed without merging| needsPerson([Needs a person])
 ```
+
+The fix goes into the oldest line that needs it first. Then the factory copies it forward to each newer line and to `develop`:
 
 ```mermaid
 flowchart LR
@@ -202,29 +218,29 @@ flowchart LR
   intoDevelop -->|forward-merge pull request| develop[develop]
 ```
 
-1. A hotfix issue has one label `hotfix:<line>` for the oldest supported line that needs the fix, for example `hotfix:2.0.x`. An intake route sends it to **Check**.
-2. **Check** rejects an issue with no version, more than one version or a version that is not supported. It writes the reason on the issue and moves the card to **Canceled**. A correct issue goes to **Planning**. Planning approves its own plan, and Building starts on its own.
-3. **Building** opens the original pull request from `hotfix/<issue>-<line without dots>` (for example `hotfix/14194-20x`) into `release/<line>`, with an entry in `CHANGELOG.md`. **Review** reviews it.
+1. A hotfix issue has one label for the oldest supported line that needs the fix, for example `hotfix:2.0.x`. An intake route sends it to **Check**.
+2. **Check**: the agent checks the label. If the issue has no version label, more than one, or a version that is not supported, the agent explains why on the issue and moves the card to **Canceled**. Otherwise the card goes to **Planning**. The agent approves its own plan, and Building starts by itself.
+3. **Building**: the agent opens the original pull request from `hotfix/<issue>-<line without dots>` (for example `hotfix/14194-20x`) into `release/<line>`. It includes a `CHANGELOG.md` entry. **Review** then reviews it.
 
-   The factory makes each hotfix branch as a linked branch of the issue before it pushes (`hotfix_prepare_branch`). GitHub links a pull request into a release line to the issue only this way: it reads `Fixes #<issue>` only for pull requests into the default branch, and it has no API to link a pull request by hand. GitHub cannot link a branch that exists already. Linked branches are a public preview feature of GitHub.
-4. When a person merges it, the card goes to **Forward merge**. The factory cherry-picks the original commit with `git cherry-pick -x` to each newer supported line and to `develop`, resolves the conflicts, and opens one pull request for each (`hotfix/<issue>-into-21x`, `hotfix/<issue>-into-develop`).
-5. The card waits in **Waiting for merges**. It goes to **Done** when every pull request is merged, the one into `develop` too. A pull request that a person closes without a merge sends the card to **Needs a person**.
-6. To release a line, add a card with **New card** on the hotfix board, name it `Release <line>` (for example `Release 2.0.x`), and move it to **Release**. The factory checks the version, the tag, the draft release and `CHANGELOG.md`, makes the tag `v<version>`, publishes the draft release with the notes of `CHANGELOG.md`, and opens a pull request with the release notes in the documentation repository. `init-release.yml` then starts the next patch, and GitHub CI builds the packages and images.
+   Before it pushes, the factory creates the hotfix branch as a linked branch of the issue (`hotfix_prepare_branch`). This is the only way to link a pull request into a release branch to the issue. GitHub reads `Fixes #<issue>` only for pull requests into the default branch, and it has no API to link a pull request by hand. GitHub also cannot link a branch that already exists. Linked branches are a public preview feature of GitHub.
+4. **Forward merge**: when a person merges the original pull request, the card moves here. The agent copies the commit with `git cherry-pick -x` to each newer supported line and to `develop`, fixes any conflicts, and opens one pull request for each (`hotfix/<issue>-into-21x`, `hotfix/<issue>-into-develop`).
+5. **Waiting for merges**: the card waits until all pull requests are merged, including the one into `develop`. Then it moves to **Done**. If a person closes a pull request without merging it, the card goes to **Needs a person**.
+6. **Release**: to release a line, click **New card** on the Hotfix board, name the card `Release <line>` (for example `Release 2.0.x`), and move it to **Release**. The agent checks the version, the tag, the draft release and `CHANGELOG.md`. Then it creates the tag `v<version>`, publishes the draft release with the notes from `CHANGELOG.md`, and opens a release notes pull request in the documentation repository. After that, `init-release.yml` starts the next patch, and GitHub CI builds the packages and images.
 
 ```mermaid
 flowchart LR
-  intake([Intake]) ==>|a person adds Release line| release[Release]
+  intake([Intake]) ==>|a person adds a Release line card| release[Release]
   release -->|released| done([Done])
   release -->|stopped| needsPerson([Needs a person])
 ```
 
-`hotfix/rules.ts` replaces Factory's merged and closed pull request rules for the cards of this board only. It reads the pull requests on GitHub by their branch names. These rules run only for a pull request that Factory links to the card. Factory records the link of a pull request in another repository only when the output of the command that ran `gh pr create` has exactly one pull request URL, so the skills tell the agent to open each pull request with a command of its own. `hotfix/sweep.ts` is the backstop: every 10 minutes it reads the pull requests of each card in Waiting for merges and queues the move that the rules would make.
+How the cards move: `hotfix/rules.ts` replaces Factory's rules for merged and closed pull requests, for cards on this board only. It finds the pull requests on GitHub by their branch names. These rules only run for pull requests that Factory has linked to the card. For a pull request in another repository, Factory only makes that link when the `gh pr create` command printed exactly one pull request URL. That is why the skills tell the agent to open each pull request with its own command. As a backup, `hotfix/sweep.ts` checks the pull requests of every card in Waiting for merges every 10 minutes, and makes the move that the rules would have made.
 
-`hotfix/tools.ts` gives the agents the tools `hotfix_check_issue`, `hotfix_prepare_branch`, `hotfix_status`, `hotfix_skip_target`, `hotfix_release` and `hotfix_release_notes`, and in the security mode also `hotfix_save_patch` and `hotfix_disclose`. The tools that change something work only from the session of the right card in the right stage.
+The agent tools are in `hotfix/tools.ts`: `hotfix_check_issue`, `hotfix_prepare_branch`, `hotfix_status`, `hotfix_skip_target`, `hotfix_release` and `hotfix_release_notes`. In security mode there are also `hotfix_save_patch` and `hotfix_disclose`. A tool that changes something only works for the agent of the right card in the right stage.
 
-#### The security mode
+#### Security mode
 
-A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet. The board takes it as a security card. Nothing of the fix becomes public until a person moves the card to **Disclose**, just before the release.
+A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet. The board handles it as a security card. Nothing about the fix becomes public until a person moves the card to **Disclose**, just before the release.
 
 ```mermaid
 flowchart LR
@@ -233,57 +249,64 @@ flowchart LR
   execute --> review[Review]
   review ==>|a person merges the original pull request| forwardMerge[Forward merge, in opencrvs-embargo]
   forwardMerge --> merging([Waiting for merges])
-  merging -->|last embargo pull request merged| disclosureWait([Waiting for disclosure])
-  disclosureWait ==>|a person, when people are ready to release| disclose[Disclose]
-  disclose -->|public pull requests open| merging
+  merging -->|last private pull request merged| disclosureWait([Waiting for disclosure])
+  disclosureWait ==>|a person, when we are ready to release| disclose[Disclose]
+  disclose -->|public pull requests are open| merging
   merging -->|last public pull request merged| done([Done])
-  execute & forwardMerge -->|sync has conflicts| needsPerson([Needs a person])
+  execute & forwardMerge -->|branch sync has conflicts| needsPerson([Needs a person])
   needsPerson -->|a person merges the sync pull request| execute
 ```
 
-1. The issue has a label `hotfix:<line>`, as in opencrvs-core. The intake route sends it to **Check**.
-2. **Planning** gives the work of each target: the line, each newer line and `develop`. Planning approves its own plan.
-3. **Building** opens the original pull request in `opencrvs/opencrvs-embargo`, into `release/<line>`. The release branches and `develop` of the embargo repository are copies of the same branches in opencrvs-core, with no pull requests to keep them up to date. Before the factory makes a branch, it replaces the embargo branch with the public one when the embargo branch does not have its head: a forced push with a lease, so GitHub refuses it when the branch moved since the check. While the embargo branch has a fix of the factory whose public pull request is not merged yet, a replacement would remove that fix. Then the factory merges the public branch into the embargo branch instead, and pushes the merge commit without force. The merge commit never becomes public: the disclosure takes only the changes of the merged embargo pull requests.
+1. The issue has a label such as `hotfix:2.0.x`, as in opencrvs-core. The intake route sends it to **Check**.
+2. **Planning**: the plan lists the work for each target: the line, each newer line, and `develop`. The agent approves its own plan.
+3. **Building**: the agent opens the original pull request in the private repository `opencrvs/opencrvs-embargo`, into `release/<line>`.
 
-   When that merge has conflicts, the agent resolves them, pushes the merge to `sync/<issue>-<base without dots>-<core head>` and opens a sync pull request into the embargo branch, and the card goes to **Needs a person**. While a sync pull request into a branch is open, the factory makes no branch from it. A person must merge it with a merge commit: after a squash or a rebase, the embargo branch does not have the head of the public one. The merge moves the card back to Building or Forward merge (`hotfix/rules.ts`). The sweep does not make this move.
+   The release branches and `develop` in the embargo repository are copies of the same branches in opencrvs-core. Before the factory creates a branch, it brings the embargo branch up to date with the public one:
+   - Normally it replaces the embargo branch with the public branch. It uses a force push with a lease, so GitHub refuses the push if the branch changed since the check.
+   - If the embargo branch has a factory fix whose public pull request is not merged yet, replacing the branch would lose that fix. So the factory merges the public branch into the embargo branch instead, and pushes without force. This merge commit never becomes public, because the disclosure only takes the changes of the merged embargo pull requests.
+   - If that merge has conflicts, the agent fixes them, pushes the result to `sync/<issue>-<base without dots>-<core head>`, and opens a sync pull request into the embargo branch. The card goes to **Needs a person**. While a sync pull request is open, the factory does not create branches from that base. A person must merge the sync pull request with a merge commit. A squash or a rebase would leave the embargo branch without the latest public commit. When it is merged, `hotfix/rules.ts` moves the card back to Building or Forward merge. The 10-minute sweep does not make this move.
 
-   The pull request is private, so its title and description can describe the vulnerability and give the proof. The `CHANGELOG.md` entry and the code comments cannot, because the diff becomes public at the disclosure. The commit messages stay neutral too, as a second safety.
+   The embargo pull request is private, so its title and description can describe the vulnerability and show the proof. The `CHANGELOG.md` entry and code comments must not, because the diff becomes public at disclosure. Commit messages also stay neutral, as an extra safety step.
 
-   A change to a public repository that has no private copy (`FACTORY_HOTFIX_PATCH_REPOSITORIES`) stays on the security issue as a patch (`hotfix_save_patch`).
-4. Factory attaches a pull request to a card only when the pull request is in the repository of the issue. So the rule `pullRequestOpened` in `hotfix/rules.ts` attaches each pull request of a security card (embargo and public) to the card. Then the security card goes to **Review** as a public card does. **Forward merge** works as for a public hotfix, but in the embargo repository. It also does the extra work that the plan gives a target, for example a codemod on `develop`.
-5. When people merged every pull request in the embargo repository, the card goes to **Waiting for disclosure**.
-6. When people are ready to release, a person moves the card to **Disclose**. The factory records the disclosure on the security issue and opens the public pull requests: in opencrvs-core from `security/<issue>-<base without dots>` (for example `security/137-20x`), with the changes of the merged embargo pull requests, and in the patch repositories from the saved patches. Each public pull request has one commit with a neutral message, for example "Security fix for 2.0.x", and the author of the fix (`neutralCommitCommand()` in `hotfix/tools.ts`). So no title, commit message, branch name or pull request number of the embargo repository goes public. The public pull requests do not describe the vulnerability.
-7. The card waits in **Waiting for merges**, and goes to **Done** when people merged every public pull request. Then release the lines, and publish the security advisory. The factory never publishes an advisory.
+   A change to a public repository that has no private copy (`FACTORY_HOTFIX_PATCH_REPOSITORIES`) is saved on the security issue as a patch (`hotfix_save_patch`).
+4. **Review**: Factory normally links a pull request to a card only when both are in the same repository. So the rule `pullRequestOpened` in `hotfix/rules.ts` links every pull request of a security card (private and public) to the card. This lets the security card go to Review like a normal hotfix. **Forward merge** works the same as for a normal hotfix, but in the embargo repository. It also does any extra work that the plan lists for a target, for example a codemod on `develop`.
+5. **Waiting for disclosure**: when all pull requests in the embargo repository are merged, the card waits here.
+6. **Disclose**: when we are ready to release, a person moves the card here. The agent records the disclosure on the security issue and opens the public pull requests:
+   - in opencrvs-core, from `security/<issue>-<base without dots>` (for example `security/137-20x`), with the changes of the merged embargo pull requests.
+   - in the patch repositories, from the saved patches.
 
-Before you use the security mode:
+   Each public pull request has one commit with a neutral message, such as "Security fix for 2.0.x", and keeps the author of the fix (`neutralCommitCommand()` in `hotfix/tools.ts`). No title, commit message, branch name or pull request number from the embargo repository becomes public. The public pull requests do not describe the vulnerability.
+7. **Waiting for merges**: the card goes to **Done** when people have merged all public pull requests. Then release the lines and publish the security advisory. The factory never publishes an advisory.
 
-- Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not send the events of the embargo pull requests to the card. Link the patch repositories too, so that the board sees the merges of their public pull requests. Otherwise move the card to Done yourself.
-- Make the labels `hotfix:<line>` in `opencrvs/security`.
-- The GitHub App must be able to push, also with force, to the release branches and `develop` of the embargo repository.
-- Turn off `forward-merge-release-lines.yml` in the embargo repository (or all its workflows, see opencrvs-core#14574). Otherwise each push to a release branch there opens a forward-merge pull request such as opencrvs-embargo#60.
+Before you use security mode:
 
-When the factory cannot read the security repository, or the embargo repository does not have a line branch, it logs an error at start and turns only the security mode off.
+- Link `opencrvs/opencrvs-embargo` to the Factory project, with the sandbox environment on. Otherwise Factory does not send events from the embargo pull requests to the card. Also link the patch repositories, so the board sees when their public pull requests are merged. If you do not, move the card to Done yourself.
+- Create the `hotfix:<line>` labels in `opencrvs/security`.
+- The GitHub App must be able to push, including force push, to the release branches and `develop` of the embargo repository.
+- Turn off `forward-merge-release-lines.yml` in the embargo repository (or all its workflows, see opencrvs-core#14574). Otherwise every push to a release branch there opens a forward-merge pull request, such as opencrvs-embargo#60.
 
-##### The Status on the Security project
+If the factory cannot read the security repository, or the embargo repository is missing a line branch, the factory logs an error at start and turns off only security mode.
 
-In the security mode, a worker (`issue-status.ts`, configured in `hotfix/project-status.ts`) sets the Status field of a security issue on the Security project (`FACTORY_HOTFIX_SECURITY_PROJECT`) when its card enters a stage:
+##### Status on the Security project
 
-| The card enters | Status |
+In security mode, the factory updates the Status field of each security issue on the Security project (`FACTORY_HOTFIX_SECURITY_PROJECT`) when its card enters a stage (`issue-status.ts`, configured in `hotfix/project-status.ts`):
+
+| When the card enters | The Status becomes |
 | --- | --- |
 | Planning or Building | In development |
 | Waiting for disclosure | Waiting for disclosure |
 | Disclose | Disclosed |
 | Done | Waiting for release |
 
-The worker looks every 2 minutes, and acts only on the moves since its last look. It moves an issue only forward in the order of the options, so it does not change a status that comes later, such as Released. People set the other statuses (Advisory drafted, Waiting for advisory, Released): the factory does not know when a release goes out or when an advisory is published. A move before the worker started does not change the status: set the status of such an issue by hand.
+The factory checks every 2 minutes and only looks at moves since its last check. It only moves a Status forward, so it never undoes a later Status such as Released. People set the other statuses (Advisory drafted, Waiting for advisory, Released), because the factory does not know when a release goes out or when an advisory is published. Moves made before the worker started are not picked up: set those statuses by hand.
 
 #### Before you turn the board on
 
 - `forward-merge-release-lines.yml` in opencrvs-core must not run on `push`. Otherwise it opens a second pull request for each fix (decision D1 of the spec).
-- The labels `hotfix:<line>` must exist in opencrvs-core.
-- The project uses the intake order evaluator, so put the Hotfix board first in the intake order (Routing › Check earlier, then Save order). Otherwise an issue with a hotfix label and a label that an earlier board takes, such as `AI Friendly`, lands on that board.
-- The GitHub App must be able to write the contents and pull requests of the documentation repository.
-- An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Factory cannot test a label prefix, so the routes name each label. Keep the label of a line that is no longer supported in the lists, so that Check rejects the issues that still use it.
+- The `hotfix:<line>` labels must exist in opencrvs-core.
+- The project uses the intake order evaluator, so put the Hotfix board first in the intake order (Routing › Check earlier, then Save order). Otherwise an issue that has a hotfix label and also a label that another board takes, such as `AI Friendly`, lands on the other board.
+- The GitHub App must be able to write contents and pull requests in the documentation repository.
+- An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Factory cannot match the start of a label, so the routes list each label. Keep the labels of lines that are no longer supported in the lists, so that Check rejects issues that still use them.
 
   ```json
   { "name": "Hotfix issues go to Check", "on": ["work_item.opened"],
@@ -303,7 +326,7 @@ The worker looks every 2 minutes, and acts only on the moves since its last look
     "target": { "boardKey": "hotfix", "phaseKey": "canceled" } }
   ```
 
-  The third route also keeps a hotfix card where it is when the merge into `develop` closes the issue: the merge rules move it to Done. Check each route with `POST .../intake/test` before you rely on it.
+  The third route also keeps a hotfix card in place when the merge into `develop` closes the issue. The merge rules then move it to Done. Test each route with `POST .../intake/test` before you rely on it.
 
 ## About Mastra Factory
 
@@ -406,51 +429,51 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 | `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` | `2` | Automated agent runs at the same time. Minimum 1. |
 | `MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT` | `1` | Extra slots for replies from people in GitHub. |
 | `FACTORY_SESSION_MAX_IDLE_DAYS` | `7` | At start, delete the session folders that had no change for this many days. `0` turns it off. |
-| `FACTORY_ISSUE_PROJECT` | — | The organization project of the issues, such as `opencrvs/4`. A worker sets the Status of an issue as its card moves. See [The Main board](#the-main-board). |
-| `FACTORY_INPUT_MAX_ACTIVE` | `1` | The most active cards of one automated input at the same time. See [The Automations board](#the-automations-board). |
-| `FACTORY_INPUTS_OFF` | — | The automated inputs that are off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. |
+| `FACTORY_ISSUE_PROJECT` | — | The GitHub project that tracks the issues, such as `opencrvs/4`. The factory updates the Status of an issue there as its card moves. See [The Main board](#the-main-board). |
+| `FACTORY_INPUT_MAX_ACTIVE` | `1` | How many cards of one automated check can be in progress at the same time. See [The Automations board](#the-automations-board). |
+| `FACTORY_INPUTS_OFF` | — | The automated checks to turn off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. |
 | `FACTORY_HOTFIX_LINES` | — | The supported release lines of the hotfix board, oldest first, such as `2.0.x,2.1.x`. Without it, there is no hotfix board. See [The Hotfix board](#the-hotfix-board). |
 | `FACTORY_HOTFIX_REPOSITORY` | `opencrvs/opencrvs-core` | The repository of the release lines. |
 | `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
 | `FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY` | `opencrvs/documentation` | The repository of the release notes. |
 | `FACTORY_HOTFIX_SECURITY_LABEL` | `security` | The label of a security issue, compared without case. |
-| `FACTORY_HOTFIX_SECURITY` | on | `off` turns the security mode off. See [The security mode](#the-security-mode). |
+| `FACTORY_HOTFIX_SECURITY` | on | `off` turns the security mode off. See [The security mode](#security-mode). |
 | `FACTORY_HOTFIX_SECURITY_REPOSITORY` | `opencrvs/security` | The private repository of the security issues. |
 | `FACTORY_HOTFIX_EMBARGO_REPOSITORY` | `opencrvs/opencrvs-embargo` | The private copy of the repository of the release lines. |
 | `FACTORY_HOTFIX_PATCH_REPOSITORIES` | `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland` | Public repositories with no private copy. An empty value means none. |
-| `FACTORY_HOTFIX_SECURITY_PROJECT` | `opencrvs/17` | The organization project of the security issues. A worker sets their Status as their cards move. `off` turns it off. See [The Status on the Security project](#the-status-on-the-security-project). |
+| `FACTORY_HOTFIX_SECURITY_PROJECT` | `opencrvs/17` | The organization project of the security issues. A worker sets their Status as their cards move. `off` turns it off. See [The Status on the Security project](#status-on-the-security-project). |
 
 ## Change the factory
 
-Change the factory in the code of this repository, not in the Factory UI. Each start writes the boards from the code again.
+Make every change in the code of this repository, not in the Factory UI. The server writes the boards from the code every time it starts.
 
 ### Where things are
 
-| You want to change | Change |
+| To change | Edit |
 | --- | --- |
-| A stage, a move, an outcome or the instructions of a stage | The board in `src/mastra/boards/`. |
-| What an agent does in a stage | The skill of the stage in `src/mastra/factory-skills/<skill>/SKILL.md`. |
-| A tool of the agents | `release/tools.ts`, `hotfix/tools.ts`, `e2e-pods/` or `findings/`. |
-| How a pull request event moves a card | `release/rules.ts` or `hotfix/rules.ts`, combined in `src/mastra/index.ts`. |
-| A worker, an input or an integration | Its folder or file, registered in `src/mastra/index.ts`. |
-| An environment variable | `src/mastra/index.ts` and the tables of this README. |
-| Where an issue goes | The intake routes of the project, in the Factory UI or with the API. They are not code. |
+| The stages of a board, the moves between them, or the instructions for a stage | The board file in `src/mastra/boards/`. |
+| What the agent does in a stage | The skill for that stage: `src/mastra/factory-skills/<skill>/SKILL.md`. |
+| A tool that the agents use | `release/tools.ts`, `hotfix/tools.ts`, `e2e-pods/` or `findings/`. |
+| How a card moves when a pull request is opened, merged or closed | `release/rules.ts`, `hotfix/rules.ts` or `trivy/rules.ts`. They are combined in `src/mastra/index.ts`. |
+| A background worker, an automated check or an integration | Its own folder or file. Register it in `src/mastra/index.ts`. |
+| An environment variable | `src/mastra/index.ts`, and the tables in this README. |
+| Which board an issue goes to | The intake routes of the project, in the Factory UI or through the API. They are not in the code. |
 
 ### Rules
 
-- Read the Mastra docs of the installed version before any Mastra work: `node_modules/@mastra/core/dist/docs/SKILL.md` and `node_modules/@mastra/factory/README.md`. The APIs change between versions.
+- Before any Mastra work, read the docs of the installed version: `node_modules/@mastra/core/dist/docs/SKILL.md` and `node_modules/@mastra/factory/README.md`. The APIs change between versions.
 - Register all agents, tools, workflows, integrations and scorers in `src/mastra/index.ts`.
-- Keep the keys of the stages. A card, an intake route, a rule or a worker can use them. Factory's skills and workers find the stages `planning`, `execute` and `pr-review` by their keys.
-- Factory refuses a board that removes a stage while a card is in it. Then each project keeps its stored board, and the server logs the error. Move the cards out of the stage first.
-- The `runner.instructions` of a stage can have at most 1,000 characters. Put the longer text in the skill.
-- Factory finds the pull request loop of a board by its stages: the review stage is in the `review` context and grants `factory_review_source`. On the Hotfix board, no stage after Building may list `pr-review` in its moves, or Factory takes it as the build stage.
-- A skill that a person edits in Settings › Skills takes precedence over the code. After you change a skill, read `GET /web/factory/skills?projectId=<project id>` to make sure that no project edit hides your change.
-- On GitHub, the Factory GitHub App is the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues tests `item.author`, not `item.trusted`.
-- Write the text that people read (README, skills, instructions, commit messages) in Simplified Technical English: short sentences, active voice, common words.
+- Do not rename stage keys. Cards, intake routes, rules and workers refer to them. Factory's own skills and workers look for the stages `planning`, `execute` and `pr-review` by these keys.
+- Factory refuses a board that removes a stage while a card is still in it. The project then keeps its old board, and the server logs an error. Move the cards out of the stage first.
+- The `runner.instructions` of a stage can be at most 1,000 characters. Put longer text in the skill.
+- Factory finds the pull request loop of a board by looking at its stages: the review stage uses the `review` context and grants `factory_review_source`. On the Hotfix board, no stage after Building may list `pr-review` as a next stage, or Factory treats it as the build stage.
+- If someone edits a skill in Settings › Skills, that edit wins over the code. After you change a skill, check `GET /web/factory/skills?projectId=<project id>` to make sure no edit in the project hides your change.
+- On GitHub, the Factory GitHub App shows as the author `opencrvs-factory[bot]`. Factory does not trust it as an author, so a rule for its issues must check `item.author`, not `item.trusted`.
+- Write everything people read (README, skills, instructions, commit messages) in plain, simple English: short sentences, active voice, common words.
 
 ### Test the change
 
-Each board has a test next to it (`boards/*.test.ts`). The tests run `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`, the same checks as `upsertBoard()`. Add a test for each new rule of a board.
+Each board has a test file next to it (`boards/*.test.ts`). The tests run `compileStoredBoard()` and `codeBehaviourConflicts()` from `@mastra/factory/boards/stored-board`, which are the same checks that `upsertBoard()` runs. When you add a rule to a board, add a test for it.
 
 ```bash
 npm run check
@@ -460,7 +483,7 @@ npm run check
 npm test
 ```
 
-The tests of the findings table need PostgreSQL. Without it, they skip:
+The findings table tests need PostgreSQL. Without it, they are skipped:
 
 ```bash
 npm run db:up
@@ -470,20 +493,20 @@ npm run db:up
 FINDINGS_TEST_DATABASE_URL=postgres://factory:factory@localhost:54330/factory npm test
 ```
 
-To try the change, run `npm run dev` and open http://localhost:4111. The API answers 401 without a WorkOS sign-in.
+To try your change, run `npm run dev` and open http://localhost:4111. You must sign in with WorkOS, or the API answers 401.
 
 ### Ship the change
 
-1. Push to `main`. Do not open a pull request in this repository. `test.yml` runs the checks and the tests on each push.
-2. `publish-image.yml` builds the image and pushes `ghcr.io/opencrvs/factory:<short sha>` and `latest`. A newer push cancels the run of an older one, so read the label `org.opencontainers.image.revision` of `latest` to know which commit it has.
-3. The push does not deploy. The deployment runs `latest` with the pull policy Always, so a restart deploys it:
+1. Push to `main`. Do not open pull requests in this repository. `test.yml` runs the checks and tests on every push.
+2. `publish-image.yml` builds the image and pushes it as `ghcr.io/opencrvs/factory:<short sha>` and `latest`. A newer push cancels the build of an older one. To see which commit `latest` contains, read its label `org.opencontainers.image.revision`.
+3. A push does not deploy. The deployment runs `latest` and always pulls it again, so restarting the deployment deploys the new image:
 
    ```bash
    kubectl -n factory rollout restart deployment/factory
    ```
 
-   A restart stops each agent run that is in flight, and Factory does not start it again. Before the restart, find the runs with a recent heartbeat in the table `factory_open_runs`, and wait for them or tell their owners. After the restart, start the stopped runs again.
-4. At start, the server writes the boards. Read the log for `[boards] Factory refused the board`.
+   A restart stops every agent run that is in progress, and Factory does not restart them. Before you restart, look in the table `factory_open_runs` for runs with a recent heartbeat. Wait for them to finish, or tell their owners. After the restart, start the stopped runs again.
+4. When the server starts, it writes the boards. Check the log for `[boards] Factory refused the board`.
 
 ## Scripts
 
