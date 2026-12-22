@@ -1,7 +1,7 @@
 import { branchOf, expectedDistTag, formatVersion, parseVersion, toolkitRunTitle, type ReleaseConfig, type Version } from './config.ts';
 import type { NpmRegistry, ReleaseBoardGithub, WorkflowRun } from './github.ts';
 import { readReleasePullRequest } from './review.ts';
-import { readPackage } from './scope.ts';
+import { readPackage, versionFilesProblem } from './scope.ts';
 
 /**
  * Where the toolkit publish of a release is:
@@ -132,9 +132,10 @@ export type ToolkitPublishResult =
  * line, when no run of the version is going and the toolkit is not published.
  * Like the tag, the toolkit goes out only from what people reviewed: the
  * release pull request is merged, and the branch did not change after it
- * except for the pin of the toolkit. A person must approve the npm-publish
- * environment before anything reaches npm. The workflow then pins
- * countryconfig-template on the branch.
+ * except for the pin of the toolkit. The version files at the head of the
+ * branch must be for the version (see versionFileMismatches). A person must
+ * approve the npm-publish environment before anything reaches npm. The
+ * workflow then pins countryconfig-template on the branch.
  */
 export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClients, versionText: string): Promise<ToolkitPublishResult> {
   const toolkit = await readToolkitStatus(config, clients, versionText);
@@ -148,6 +149,9 @@ export async function publishToolkit(config: ReleaseConfig, clients: ToolkitClie
   if (rootVersion !== toolkit.version) {
     return { status: 'stopped', message: `package.json at the head of ${toolkit.branch} has the version ${rootVersion ?? '(none)'}, not ${toolkit.version}.`, toolkit };
   }
+  // The toolkit takes the countryconfig-template Tiltfile to npm, and the tag needs the charts at the version.
+  const versionFiles = await versionFilesProblem(clients.github, { version: toolkit.version, branch: toolkit.branch, head: toolkit.head });
+  if (versionFiles) return { status: 'stopped', message: versionFiles, toolkit };
   if (!toolkit.expectedDistTag) {
     return { status: 'stopped', message: `npm has a newer release of the line of ${toolkit.version}, so the workflow gives it no dist-tag and refuses it.`, toolkit };
   }

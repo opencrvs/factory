@@ -17,7 +17,7 @@ Never merge a pull request, and never ask a tool to merge one. People review and
 
 The toolkit packages go to npm before the tag: the publish pins countryconfig-template on the branch, and the tag goes on a commit that has the pin.
 
-The toolkit and the tag go out only from what people reviewed: the release pull request is merged, and `release/X.Y.x` did not change after it, except for the pin of the toolkit. Otherwise `release_toolkit_publish` and `release_publish` return `stopped`. Then report `stopped` with the message: a person moves the card to Release pull request, and the factory opens a new one.
+The toolkit and the tag go out only from what people reviewed: the release pull request is merged, and `release/X.Y.x` did not change after it, except for the pin of the toolkit. Otherwise `release_toolkit_publish` and `release_publish` return `stopped`. Then report `stopped` with the message: a person moves the card to Release pull request, and the factory opens a new one. They also return `stopped` when the version files of the branch (the charts and the countryconfig-template Tiltfile) are not for X.Y.Z. Then report `stopped` with the message: a person commits the bump on the branch, and moves the card to Release pull request.
 
 1. Read the version X.Y.Z from the card title. If the title has no version, report `rest`.
 2. Call `release_toolkit_status` with the version, and act on `state`:
@@ -36,7 +36,7 @@ The toolkit and the tag go out only from what people reviewed: the release pull 
 
 ## 2. Release the version
 
-1. Call `release_publish` with the version. It checks the tickets, the changelog, the release pull request, the draft release and the toolkit again. Then it makes the tag vX.Y.Z on the head of `release/X.Y.x`, publishes the draft release with the changelog section as its notes, closes each done ticket of the milestone with a comment and then the milestone, and opens the release notes pull request in the documentation repository.
+1. Call `release_publish` with the version. It checks the version files of the branch, the tickets, the changelog, the release pull request, the draft release and the toolkit again. Then it makes the tag vX.Y.Z on the head of `release/X.Y.x`, publishes the draft release with the changelog section as its notes, closes each done ticket of the milestone with a comment and then the milestone, and opens the release notes pull request in the documentation repository.
 2. Act on `status`:
    - `refused`: report `rest` with the message.
    - `stopped`: report `stopped`. Give each problem from `problems`. Change nothing yourself.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { CONFIG, FakeNpm, FakeReleaseCore } from './test-support.ts';
+import { CONFIG, FakeNpm, FakeReleaseCore, tiltfile } from './test-support.ts';
 import { publishToolkit, readToolkitStatus } from './toolkit.ts';
 
 const RUN = { id: 7, url: 'https://github.com/opencrvs/opencrvs-core/actions/runs/7', title: 'Publish 2.1.5 from release/2.1.x', createdAt: '2026-12-21T10:00:00Z' };
@@ -106,6 +106,15 @@ describe('publishToolkit', () => {
     github.files.set('sha-21x:package.json', JSON.stringify({ version: '2.1.4' }));
     const result = await publishToolkit(CONFIG, { github, npm: new FakeNpm().withoutRelease() }, '2.1.5');
     assert.equal(result.status, 'stopped');
+    assert.deepEqual(github.calls, []);
+  });
+
+  test('stops when a version file of the branch is not at the version: the toolkit takes the Tiltfile to npm', async () => {
+    const github = beforePublish();
+    github.files.set('sha-21x:packages/countryconfig-template/Tiltfile', tiltfile('v2.1.4', 'release/2.1.x'));
+    const result = await publishToolkit(CONFIG, { github, npm: new FakeNpm().withoutRelease() }, '2.1.5');
+    assert.equal(result.status, 'stopped');
+    assert.match(result.message, /packages\/countryconfig-template\/Tiltfile core_images_tag is v2\.1\.4, not v2\.1\.5/);
     assert.deepEqual(github.calls, []);
   });
 });

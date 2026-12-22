@@ -65,6 +65,8 @@ export interface ReleaseBoardGithub {
   branchHead(branch: string): Promise<string | null>;
   /** The text of a file at a ref, or null when the file does not exist. */
   fileAt(path: string, ref: string): Promise<string | null>;
+  /** The names of the folders in a folder at a ref, sorted. Empty when the folder does not exist. */
+  foldersIn(path: string, ref: string): Promise<string[]>;
   /** The versions X.Y.Z of the tags vX.Y.Z. Tags such as v2.2.0-beta are not in the list. */
   releasedVersions(): Promise<string[]>;
   tagExists(tag: string): Promise<boolean>;
@@ -177,6 +179,15 @@ export function githubAppRelease(app: App, repository: RepositoryRef, appLogin: 
     },
     async fileAt(path, ref) {
       return (await readFile(await client(), repo, path, ref))?.text ?? null;
+    },
+    async foldersIn(path, ref) {
+      try {
+        const { data } = await (await client()).rest.repos.getContent({ ...repo, path, ref });
+        return Array.isArray(data) ? data.filter(entry => entry.type === 'dir').map(entry => entry.name).sort() : [];
+      } catch (error) {
+        if (notFound(error)) return [];
+        throw error;
+      }
     },
     async releasedVersions() {
       const octokit = await client();

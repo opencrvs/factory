@@ -118,7 +118,7 @@ export function releaseBoard(config: ReleaseConfig): StoredBoardInput {
       {
         key: prepare,
         name: 'Prepare',
-        description: `The factory checks the version, the branch, the Status of each ticket of the milestone on the ${projects} projects, the changelog, CI and the toolkit. It changes nothing.`,
+        description: `The factory checks the version, the branch and its version files, the Status of each ticket of the milestone on the ${projects} projects, the changelog, CI and the toolkit. It changes nothing.`,
         kind: 'working',
         runner: { skill: 'opencrvs-release-prepare', context: 'release', instructions: instructions.prepare },
         autoStart: true,

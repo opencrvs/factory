@@ -21,6 +21,61 @@ export const CHANGELOG_215 = [
   '',
 ].join('\n');
 
+/** charts/<chart>/Chart.yaml at a version. */
+export function chartYaml(name: string, version: string): string {
+  return ['apiVersion: v2', `name: ${name}`, `description: The ${name} chart`, 'type: application', `version: ${version}`, `appVersion: ${version}`, ''].join('\n');
+}
+
+/** charts/opencrvs-services/values.yaml. init-release.yml does not change the deprecated image tag of 1.9 or the tags in the comments. */
+export function servicesValues(platformTag: string, countryconfigTag = platformTag): string {
+  return [
+    '# OpenCRVS core image tag:',
+    '# Deprecated: use platform.tag instead.',
+    'image:',
+    '  tag: v1.9.12',
+    '',
+    'platform:',
+    '  # Default tag for all OpenCRVS images.',
+    `  tag: ${platformTag}`,
+    '  repository: ghcr.io/opencrvs',
+    '',
+    'auth:',
+    '  image:',
+    '    name: ocrvs-auth',
+    '    # tag: v2.0.0',
+    '',
+    'countryconfig:',
+    '  image:',
+    '    name: opencrvs/ocrvs-countryconfig',
+    `    tag: ${countryconfigTag}`,
+    '  port: 3040',
+    '',
+  ].join('\n');
+}
+
+/** charts/dependencies/values.yaml. With a null tag, it has no utilities image, like release/2.0.x. */
+export function dependenciesValues(utilitiesTag: string | null): string {
+  return [
+    'postgres:',
+    '  image:',
+    '    repository: postgres',
+    '    tag: 17.6',
+    '',
+    ...(utilitiesTag === null ? [] : ['utilities:', '  image:', '    repository: ghcr.io/opencrvs/ocrvs-utilities', `    tag: ${utilitiesTag}`, '']),
+  ].join('\n');
+}
+
+/** packages/countryconfig-template/Tiltfile with its defaults. */
+export function tiltfile(coreImagesTag: string, coreRef: string): string {
+  return [
+    '# OpenCRVS core images tag:',
+    `core_images_tag = os.getenv("OPENCRVS_CORE_IMAGE_TAG", "${coreImagesTag}")`,
+    '',
+    `core_ref = os.getenv("OPENCRVS_CORE_REF", "${coreRef}")`,
+    '',
+  ].join('\n');
+}
+
 /** An issue of the milestone that is Completed on both projects. */
 export function doneIssue(number: number, overrides: Partial<MilestoneIssue> = {}): MilestoneIssue {
   return {
@@ -43,7 +98,8 @@ export const RELEASE_ISSUE = 14804;
 
 /**
  * A fake of opencrvs-core on the day of a 2.1.5 release: release/2.1.x is at
- * 2.1.5 and pins the toolkit 2.1.5, v2.1.4 is the latest tag, the draft release
+ * 2.1.5 (also its charts and its Tiltfile) and pins the toolkit 2.1.5, v2.1.4
+ * is the latest tag, the draft release
  * v2.1.5 exists, the milestone 2.1.5 has two done tickets and the release
  * issue, and people merged the release pull request #14900 at the head of the
  * branch. It records each call that changes something.
@@ -55,6 +111,12 @@ export class FakeReleaseCore implements ReleaseBoardGithub {
     ['sha-21x:CHANGELOG.md', CHANGELOG_215],
     ['sha-21x:packages/toolkit/package.json', JSON.stringify({ name: '@opencrvs/toolkit', version: '2.1.5' })],
     ['sha-21x:packages/countryconfig-template/package.json', JSON.stringify({ version: '2.1.5', dependencies: { '@opencrvs/toolkit': '2.1.5' } })],
+    ['sha-21x:packages/countryconfig-template/Tiltfile', tiltfile('v2.1.5', 'release/2.1.x')],
+    ['sha-21x:charts/dependencies/Chart.yaml', chartYaml('opencrvs-dependencies-chart', 'v2.1.5')],
+    ['sha-21x:charts/dependencies/values.yaml', dependenciesValues('v2.1.5')],
+    ['sha-21x:charts/opencrvs-mosip/Chart.yaml', chartYaml('opencrvs-mosip', 'v2.1.5')],
+    ['sha-21x:charts/opencrvs-services/Chart.yaml', chartYaml('opencrvs-services', 'v2.1.5')],
+    ['sha-21x:charts/opencrvs-services/values.yaml', servicesValues('v2.1.5')],
   ]);
   tags = new Set(['v2.0.8', 'v2.1.3', 'v2.1.4', 'v2.2.0-beta']);
   drafts = new Map<string, { id: number; name: string }>([['v2.1.5', { id: 15, name: 'OpenCRVS - v2.1.5' }]]);
@@ -92,6 +154,15 @@ export class FakeReleaseCore implements ReleaseBoardGithub {
   }
   async fileAt(path: string, ref: string) {
     return this.files.get(`${ref}:${path}`) ?? null;
+  }
+  async foldersIn(path: string, ref: string) {
+    const prefix = `${ref}:${path}/`;
+    const folders = new Set<string>();
+    for (const key of this.files.keys()) {
+      const rest = key.startsWith(prefix) ? key.slice(prefix.length) : '';
+      if (rest.includes('/')) folders.add(rest.slice(0, rest.indexOf('/')));
+    }
+    return [...folders].sort();
   }
   async releasedVersions() {
     return [...this.tags].map(tag => /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1]).filter((version): version is string => Boolean(version));

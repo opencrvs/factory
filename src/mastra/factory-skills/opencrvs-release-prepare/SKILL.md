@@ -10,7 +10,7 @@ A person opened an issue "Release <version>", for example "Release 2.1.5", with 
 Change nothing: no tags, branches, pull requests, comments, issues, milestones, project fields or packages. Never merge a pull request: people review and merge every pull request (AI policy).
 
 1. Read the version X.Y.Z from the issue title. If the title has no version, report `rest`: "Name the issue Release <version>, for example Release 2.1.5."
-2. Call `release_scope` with the version. It reads the kind of the release, the branch `release/X.Y.x`, the tickets of the milestone with their Status on the IET and Core projects, the changelog section `## X.Y.Z` and the open pull requests into the branch. The release issue is not a ticket.
+2. Call `release_scope` with the version. It reads the kind of the release, the branch `release/X.Y.x` and its version files (package.json, `version` and `appVersion` of each `charts/*/Chart.yaml`, the image tags in the `values.yaml` of the charts, and the defaults `core_images_tag` and `core_ref` in the countryconfig-template Tiltfile), the tickets of the milestone with their Status on the IET and Core projects, the changelog section `## X.Y.Z` and the open pull requests into the branch. The release issue is not a ticket.
    - If `released` is true, report `rest`: "vX.Y.Z is already released."
    - If `kind` is null, report `rest` with the problem that names the next version.
 3. Call `release_toolkit_status` with the version. The toolkit is ready when:

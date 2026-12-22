@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { expectedDistTag, parseVersion, versionOfReleaseTitle, type Version } from './config.ts';
-import { readScope, referencedNumbers, releaseKind } from './scope.ts';
-import { CONFIG, doneIssue, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
+import { readScope, referencedNumbers, releaseKind, versionFileMismatches } from './scope.ts';
+import { chartYaml, CONFIG, dependenciesValues, doneIssue, FakeReleaseCore, RELEASE_ISSUE, servicesValues, tiltfile } from './test-support.ts';
 
 const v = (text: string): Version => parseVersion(text)!;
 
@@ -156,9 +156,78 @@ describe('readScope', () => {
     github.tags.add('v2.1.5');
     github.files.set('sha-21x:package.json', JSON.stringify({ version: '2.1.6' }));
     github.files.set('sha-21x:CHANGELOG.md', ['## 2.1.6', '', '## 2.1.5', '', '- Fix. #14690', ''].join('\n'));
+    github.files.set('sha-21x:charts/opencrvs-services/Chart.yaml', chartYaml('opencrvs-services', 'v2.1.6'));
+    github.files.set('sha-21x:packages/countryconfig-template/Tiltfile', tiltfile('v2.1.6', 'release/2.1.x'));
     const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
     assert.equal(scope.released, true);
     assert.equal(scope.kind, 'patch');
     assert.deepEqual(scope.problems, []);
+  });
+});
+
+describe('the version files of a release', () => {
+  const head = { version: '2.1.5', branch: 'release/2.1.x', head: 'sha-21x' };
+
+  test('blocks the release when a Chart.yaml is still at the previous release, as in 2.1.5', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:charts/dependencies/Chart.yaml', chartYaml('opencrvs-dependencies-chart', 'v2.1.4'));
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(scope.ready, false);
+    assert.deepEqual(scope.problems, [
+      'The version files at the head of release/2.1.x are not for 2.1.5: charts/dependencies/Chart.yaml version is v2.1.4, not v2.1.5; charts/dependencies/Chart.yaml appVersion is v2.1.4, not v2.1.5. init-release.yml bumps these files when it starts a release. Or a person commits the bump on release/2.1.x.',
+    ]);
+  });
+
+  test('reads every chart folder, and needs both fields in each Chart.yaml', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:charts/opencrvs-addon/Chart.yaml', ['apiVersion: v2', 'name: opencrvs-addon', 'version: v2.1.5', ''].join('\n'));
+    // A folder with no Chart.yaml is not a chart, as in publish-charts.yml.
+    github.files.set('sha-21x:charts/templates/README.md', 'Shared templates.');
+    assert.deepEqual(await versionFileMismatches(github, head), [{ file: 'charts/opencrvs-addon/Chart.yaml', field: 'appVersion', found: null, expected: 'v2.1.5' }]);
+  });
+
+  test('blocks the release when an image tag of the charts is not the version, and ignores the other tags', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:charts/opencrvs-services/values.yaml', servicesValues('v2.1.5', 'v2.1.4'));
+    github.files.set('sha-21x:charts/dependencies/values.yaml', dependenciesValues('v2.1.4'));
+    assert.deepEqual(await versionFileMismatches(github, head), [
+      { file: 'charts/opencrvs-services/values.yaml', field: 'countryconfig.image.tag', found: 'v2.1.4', expected: 'v2.1.5' },
+      { file: 'charts/dependencies/values.yaml', field: 'utilities.image.tag', found: 'v2.1.4', expected: 'v2.1.5' },
+    ]);
+    github.files.set('sha-21x:charts/opencrvs-services/values.yaml', servicesValues('v2.1.4'));
+    github.files.set('sha-21x:charts/dependencies/values.yaml', dependenciesValues('v2.1.5'));
+    const scope = await readScope(CONFIG, github, { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.equal(scope.problems.length, 1);
+    assert.match(scope.problems[0] ?? '', /charts\/opencrvs-services\/values\.yaml platform\.tag is v2\.1\.4, not v2\.1\.5; charts\/opencrvs-services\/values\.yaml countryconfig\.image\.tag is v2\.1\.4, not v2\.1\.5\./);
+  });
+
+  test('blocks the release when the Tiltfile of countryconfig-template has old defaults', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:packages/countryconfig-template/Tiltfile', tiltfile('v2.1.4', 'release/2.0.x'));
+    assert.deepEqual(await versionFileMismatches(github, head), [
+      { file: 'packages/countryconfig-template/Tiltfile', field: 'core_images_tag', found: 'v2.1.4', expected: 'v2.1.5' },
+      { file: 'packages/countryconfig-template/Tiltfile', field: 'core_ref', found: 'release/2.0.x', expected: 'release/2.1.x' },
+    ]);
+  });
+
+  test('blocks the release when a version file is not valid YAML', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:charts/opencrvs-services/values.yaml', 'platform:\n  tag: [v2.1.5\n');
+    assert.deepEqual(
+      (await versionFileMismatches(github, head)).map(mismatch => [mismatch.field, mismatch.found]),
+      [
+        ['platform.tag', '(not valid YAML)'],
+        ['countryconfig.image.tag', '(not valid YAML)'],
+      ],
+    );
+  });
+
+  test('does not check the files and the fields that the line does not have, like release/2.0.x', async () => {
+    const github = new FakeReleaseCore();
+    github.files.delete('sha-21x:packages/countryconfig-template/Tiltfile');
+    github.files.set('sha-21x:charts/dependencies/values.yaml', dependenciesValues(null));
+    assert.deepEqual(await versionFileMismatches(github, head), []);
+    for (const key of [...github.files.keys()].filter(key => key.startsWith('sha-21x:charts/'))) github.files.delete(key);
+    assert.deepEqual(await versionFileMismatches(github, head), []);
   });
 });

@@ -118,7 +118,8 @@ const ORIGIN = 'when a person released it from the release board';
 /**
  * Releases a version from the release board:
  * 1. checks again what Prepare checked (release_scope): the kind, the branch
- *    version, the tickets of the milestone and the changelog section,
+ *    version and its version files, the tickets of the milestone and the
+ *    changelog section,
  * 2. checks that people merged the release pull request and that the branch
  *    did not change after it except for the pin of the toolkit, so that the
  *    tag goes on what people reviewed, and that the changelog section is not

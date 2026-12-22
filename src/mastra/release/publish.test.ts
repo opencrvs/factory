@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 
 import { FakeDocs } from '../hotfix/test-support.ts';
 import { closeMilestone, publishVersion, releasedMarker } from './publish.ts';
-import { CONFIG, doneIssue, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
+import { chartYaml, CONFIG, doneIssue, FakeNpm, FakeReleaseCore, RELEASE_ISSUE } from './test-support.ts';
 
 const clients = (github = new FakeReleaseCore(), npm = new FakeNpm(), docs = new FakeDocs()) => ({ github, npm, docs });
 
@@ -45,6 +45,14 @@ describe('publishVersion', () => {
     const result = await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
     assert.equal(result.status, 'stopped');
     assert.ok(result.status === 'stopped' && result.problems.some(problem => problem.includes('#14548')));
+    assert.deepEqual(github.calls, []);
+  });
+
+  test('stops before the tag when a Chart.yaml is not at the version, because publish-charts.yml fails on the tag', async () => {
+    const github = new FakeReleaseCore();
+    github.files.set('sha-21x:charts/opencrvs-services/Chart.yaml', chartYaml('opencrvs-services', 'v2.1.4'));
+    const result = await publishVersion(CONFIG, clients(github), { version: '2.1.5', releaseIssue: RELEASE_ISSUE });
+    assert.ok(result.status === 'stopped' && result.problems.some(problem => problem.includes('charts/opencrvs-services/Chart.yaml version is v2.1.4, not v2.1.5')));
     assert.deepEqual(github.calls, []);
   });
 
