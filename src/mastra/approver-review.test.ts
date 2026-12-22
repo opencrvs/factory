@@ -53,7 +53,7 @@ function setup({
   refuseReview = undefined as Error | undefined,
   identities = [] as unknown[],
   inFactorySession = true,
-  isAutomated = undefined as ((workItem: { labels: string[]; author: string | null }) => boolean) | undefined,
+  isAutomated = undefined as ((workItem: { labels: string[]; author: string | null; url: string | null }) => boolean) | undefined,
 } = {}) {
   const calls = { setBody: [] as string[], requestReview: [] as string[], auditPages: 0, workos: [] as Array<{ url: string; authorization: string | null }> };
   const tool = createApproverReviewTool({
@@ -101,9 +101,9 @@ function setup({
 
 describe('request_review_from_approver', () => {
   describe('a card from an automated input', () => {
-    const automated = (workItem: { labels: string[]; author: string | null }) =>
+    const automated = (workItem: { labels: string[]; author: string | null; url: string | null }) =>
       workItem.labels.includes('source:flaky-e2e') && workItem.author === 'opencrvs-factory[bot]';
-    const workItem = { labels: ['source:flaky-e2e', 'kind:flaky'], author: 'opencrvs-factory[bot]' };
+    const workItem = { labels: ['source:flaky-e2e', 'kind:flaky'], author: 'opencrvs-factory[bot]', url: null };
     const noPerson = [
       { stage: 'intake', enteredAt: '2026-12-01T08:00:00Z', by: 'factory-rule-dispatcher' },
       { stage: 'triage', enteredAt: '2026-12-01T08:05:00Z', by: 'factory-rule-dispatcher' },
@@ -129,7 +129,7 @@ describe('request_review_from_approver', () => {
     });
 
     test('a card that a person filed still gets the old message', async () => {
-      const github = setup({ theCard: card({ stageHistory: noPerson, workItem: { labels: ['bug'], author: 'riku' } }), isAutomated: automated });
+      const github = setup({ theCard: card({ stageHistory: noPerson, workItem: { labels: ['bug'], author: 'riku', url: null } }), isAutomated: automated });
 
       assert.match((await github.run()).message, /No person moved this card/);
     });

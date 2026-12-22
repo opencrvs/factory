@@ -107,6 +107,23 @@ describe('cardsToStart', () => {
   });
 });
 
+describe('cardsToStart for the Trivy scan', () => {
+  const trivy = (overrides: Partial<GateCard> = {}) => {
+    const issue = card();
+    return { ...issue, author: 'riku', labels: ['trivy'], source: 'trivy', issue: { ...issue.issue!, repo: 'security' }, ...overrides };
+  };
+
+  test('starts an issue of the scan, although the Factory app did not file it', () => {
+    const first = trivy();
+    assert.deepEqual(started([first, trivy()], { maxActive: 1 }), [first.issue!.number]);
+  });
+
+  test('does not start other issues of the security repository, or an input that is off', () => {
+    assert.deepEqual(started([trivy({ labels: ['security-scan'] })]), []);
+    assert.deepEqual(started([trivy()], { off: new Set(['trivy']) }), []);
+  });
+});
+
 describe('inputGateCard', () => {
   test('reads the phase, the history, the issue and an open pull request of a Factory card', () => {
     const gateCard = inputGateCard({
@@ -171,6 +188,19 @@ describe('the gate sweep', () => {
         })),
     };
   }
+
+  test('knows the source of a Trivy issue with no row in the findings table', async () => {
+    const [raw] = await source([151]).cards({ orgId: 'o1', factoryProjectId: 'p1' });
+    const workItem = { ...raw!.workItem, author: 'riku', labels: ['trivy'], url: 'https://github.com/opencrvs/security/issues/151' };
+    const sweep = createGateSweep({
+      ...OPTIONS,
+      sources: async () => new Map(),
+      cards: { projects: async () => [{ id: 'p1', orgId: 'o1' }], cards: async () => [{ ...raw!, workItem }] },
+      github: { addLabel: async () => {}, removeLabel: async () => {} },
+    });
+
+    assert.deepEqual(await sweep(), ['opencrvs/security#151']);
+  });
 
   test('adds the start label, and does not start more while the webhook is on its way', async () => {
     const labelled: string[] = [];

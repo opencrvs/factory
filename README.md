@@ -120,7 +120,7 @@ The factory has four boards. The code in `src/mastra/boards/` defines them, and 
 | Board | Key | Code | Takes |
 | --- | --- | --- | --- |
 | [Main](#the-main-board) | `work` | `boards/main.ts` | The issues of people. |
-| [Automations](#the-automations-board) | `automations` | `boards/automations.ts` | The issues that the automated inputs file, such as flaky E2E tests. |
+| [Automations](#the-automations-board) | `automations` | `boards/automations.ts` | The issues that the automated inputs file, such as flaky E2E tests, and the Trivy issues of opencrvs/security. |
 | [Release](#the-release-board) | `release` | `boards/release.ts`, `release/` | The issues "Release X.Y.Z" of opencrvs-core, with the label `release`. |
 | [Hotfix](#the-hotfix-board) | `hotfix` | `boards/hotfix.ts`, `hotfix/` | The issues with a label `hotfix:<line>`, in opencrvs-core and in opencrvs/security. Only with `FACTORY_HOTFIX_LINES`. |
 
@@ -128,6 +128,7 @@ The factory has four boards. The code in `src/mastra/boards/` defines them, and 
 flowchart LR
   person[Issue of a person] --> main[Main board]
   input[Automated input, such as flaky-e2e] -->|fileFinding| bot[Issue of opencrvs-factory bot] --> automations[Automations board]
+  trivy[Issue of opencrvs/security with the label trivy] --> automations
   releaseIssue[Issue Release X.Y.Z with the label release] --> release[Release board]
   hotfixIssue[Issue with a label hotfix:line] --> hotfix[Hotfix board]
   securityIssue[Issue of opencrvs/security with a label hotfix:line] --> hotfix
@@ -200,6 +201,31 @@ flowchart LR
 Each stage follows a learning rule: when a missing or wrong fact cost time, the agent writes it in the most specific context file (`AGENTS.md`, `CONTEXT.md`, `docs/coding-standards/`, `docs/adr/` or `.claude/skills/`), in the same pull request.
 
 The issues of the inputs have no `source:` or `kind:` labels. The intake routes find them by their author, the input gate reads their input from the findings table, and the agents read their kind in the section `## Source` of the body.
+
+#### The Trivy issues
+
+The workflow `trivy-scan.yml` in `opencrvs/security` scans opencrvs-core and its images, and files one issue for each fix, with the label `trivy`. These issues are an input with the name `trivy`, but fileFinding does not file them. So the factory knows them by their repository and their label (`trivy/issues.ts`), and not by their author.
+
+- The input gate starts them as the cards of every other input. `FACTORY_INPUTS_OFF=trivy` keeps them in Intake.
+- The skill `opencrvs-trivy` has their rules for each stage. The issue is private and the pull request in opencrvs-core is public, so the pull request gives only facts that are public already.
+- Triage sends a card to **Needs a person** when a person without a login can reach the vulnerability, before anything is public. It leaves a card in Intake when Renovate has a pull request for the same update.
+- `trivy/rules.ts` attaches the pull request in opencrvs-core to the card. Without it, the pull request gets a card of its own on the Main board, because the issue is in another repository.
+
+An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Without them, no Trivy issue reaches the board. Check each route with `POST .../intake/test`.
+
+```json
+{ "name": "Trivy issues go to the Automations board", "on": ["work_item.opened"],
+  "when": { "operator": "AND", "conditions": [{ "field": "item.labels", "operator": "in", "value": ["trivy"] }] },
+  "target": { "boardKey": "automations", "phaseKey": "intake" } }
+```
+
+```json
+{ "name": "The input gate starts a Trivy issue", "on": ["work_item.updated"],
+  "when": { "operator": "AND", "conditions": [
+    { "field": "event.labels.added", "operator": "in", "value": ["factory:start"] },
+    { "field": "item.labels", "operator": "in", "value": ["trivy"] }] },
+  "target": { "boardKey": "automations", "phaseKey": "triage" } }
+```
 
 ### The Release board
 

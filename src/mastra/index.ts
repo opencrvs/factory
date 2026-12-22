@@ -61,6 +61,7 @@ import { releaseGithubRules } from './release/rules';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
+import { trivyGithubRules } from './trivy/rules';
 import { PatchedMastraAuthWorkos } from './workos-auth';
 
 function requiredEnv(name: string): string {
@@ -197,13 +198,15 @@ const github = new GithubIntegration({
   // disclosure. These rules move it when they merge or close (see
   // hotfix/rules.ts). A release card has its release pull request: the rules
   // attach it to the card and move the card when it merges or closes (see
-  // release/rules.ts). The cards of the other boards keep Factory's rules.
+  // release/rules.ts). The pull request of a Trivy card attaches to the card,
+  // although its issue is in opencrvs/security (see trivy/rules.ts). The cards
+  // of the other boards keep Factory's rules.
   rules: releaseGithubRules(
     {
       boardKey: RELEASE_BOARD_KEY,
       phases: { waitingForReview: RELEASE_PHASES.waitingForReview, waitingForGo: RELEASE_PHASES.waitingForGo, needsPerson: RELEASE_PHASES.needsPerson },
     },
-    hotfixRules ? hotfixGithubRules(hotfixRules) : {},
+    trivyGithubRules({ boardKey: AUTOMATIONS_BOARD_KEY, codeRepository: 'opencrvs/opencrvs-core' }, hotfixRules ? hotfixGithubRules(hotfixRules) : {}),
   ),
 });
 

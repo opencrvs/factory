@@ -40,6 +40,8 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - The flaky-e2e input is in `flaky-e2e/`. `DailyInputIntegration` starts the workflow `flakyE2E` once a day. The workflow reads the `retries-shard-*` artifacts of `deploy-to-feature-environment.yml` in opencrvs-core (pull requests) and of `deploy-and-e2e.yml` in `opencrvs/opencrvs-testland-infrastructure` (develop), not of `opencrvs/e2e`. GitHub keeps these artifacts for 7 days, so the input keeps its own history in the tables `opencrvs_e2e_runs` and `opencrvs_e2e_test_attempts`.
 - `FLAKY_E2E_DRY_RUN` is true until Riku turns it off. A run that a person starts can ask for a dry run, but cannot turn it off.
 
+- The Trivy issues are an input that fileFinding does not file: `trivy-scan.yml` in opencrvs/security files them there, with the label `trivy`. `trivy/issues.ts` tells them apart by the repository and the label, because their author is a person. `trivy/rules.ts` attaches their pull requests in opencrvs-core to the card, and the skill `opencrvs-trivy` has their rules for each stage.
+
 ## Test pods
 
 - With `FACTORY_E2E_RUNS_NAMESPACE`, `e2e-pods/` gives the agents the tools `e2e_run_test`, `e2e_test_result`, `e2e_environment_pods` and `e2e_environment_logs`. They use the service account of the factory pod. Its rights are in `environments/non-prod/factory/agent-pods.yaml` of `opencrvs/opencrvs-testland-infrastructure`.

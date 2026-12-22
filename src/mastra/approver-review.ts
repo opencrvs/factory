@@ -35,7 +35,7 @@ export interface Card {
   stageHistory: Array<{ stage: string; enteredAt: string; by: string }>;
   sessions: Record<string, { startedBy: string }>;
   /** The issue or pull request of the card. */
-  workItem?: { labels: string[]; author: string | null };
+  workItem?: { labels: string[]; author: string | null; url: string | null };
 }
 
 export interface AuditLog {

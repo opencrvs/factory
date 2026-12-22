@@ -4,6 +4,7 @@ import type { FactoryIntegration, IntegrationContext } from '@mastra/factory';
 import type { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 
 import type { IssueRef } from './issue-status.ts';
+import { isTrivyIssue, TRIVY_SOURCE } from './trivy/issues.ts';
 
 const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\/?$/;
 const DEFAULT_INTERVAL_MS = 5 * 60_000;
@@ -65,7 +66,8 @@ export interface GateStart {
  * card is active in the active phases, and in any phase while it has an open
  * pull request, Needs a person too, so that the team gets at most
  * `maxActive` open pull requests of each source. A card counts when the
- * Factory app filed its issue, the issue is open, and it is on `boardKey`.
+ * Factory app or the Trivy scan filed its issue, the issue is open, and it is
+ * on `boardKey`.
  *
  * A card in Intake that has the start label and was never in another phase
  * counts as active: the intake route did not move it yet. A card that came
@@ -74,7 +76,7 @@ export interface GateStart {
 export function cardsToStart(cards: readonly GateCard[], options: GateOptions, recentlyStarted: ReadonlySet<string> = new Set()): GateStart[] {
   if (options.off.has('all')) return [];
   const starts: GateStart[] = [];
-  const ours = cards.filter(card => card.board === options.boardKey && card.issue && card.state === 'open' && card.author === options.appLogin && card.source);
+  const ours = cards.filter(card => card.board === options.boardKey && card.issue && card.state === 'open' && isAutomatedCard(card, options.appLogin) && card.source);
   for (const source of [...new Set(ours.map(card => card.source!))].sort()) {
     if (options.off.has(source)) continue;
     const mine = ours.filter(card => card.source === source);
@@ -207,9 +209,9 @@ export function createGateSweep(options: InputGateOptions & { cards: GateCardSou
         byId.set(card.id ?? `${project.id}|${issueName(card.issue)}`, card);
       }
     }
-    const ours = [...byId.values()].filter(card => card.board === options.boardKey && card.author === options.appLogin);
+    const ours = [...byId.values()].filter(card => card.board === options.boardKey && isAutomatedCard(card, options.appLogin));
     const sources = await options.sources(ours.map(card => card.issue!));
-    const cards = ours.map(card => ({ ...card, source: sources.get(issueName(card.issue!)) ?? null }));
+    const cards = ours.map(card => ({ ...card, source: isTrivyCard(card) ? TRIVY_SOURCE : (sources.get(issueName(card.issue!)) ?? null) }));
     const started: string[] = [];
 
     const stuck = cards.filter(
@@ -341,6 +343,14 @@ export function githubAppLabels(app: Pick<GithubIntegration, 'getAppOctokit' | '
       }
     },
   };
+}
+
+function isTrivyCard(card: GateCard): boolean {
+  return card.issue !== null && isTrivyIssue({ url: `https://github.com/${card.issue.owner}/${card.issue.repo}/issues/${card.issue.number}`, labels: card.labels });
+}
+
+function isAutomatedCard(card: GateCard, appLogin: string): boolean {
+  return card.author === appLogin || isTrivyCard(card);
 }
 
 function issueName(issue: IssueRef): string {

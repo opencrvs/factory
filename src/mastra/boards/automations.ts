@@ -1,6 +1,8 @@
 import { workSeedWithTriage } from '@mastra/factory';
 import type { StoredBoardInput } from '@mastra/factory';
 
+import { isTrivyIssue } from '../trivy/issues.ts';
+
 type StoredPhase = StoredBoardInput['phases'][number];
 
 /** The key of the Automations board. The intake routes and the input gate use it. */
@@ -21,10 +23,11 @@ export function appLogin(appSlug: string): string {
  * An issue from an automated input: the Factory GitHub App filed it. The
  * automated inputs are the only code that files issues as the app, through
  * fileFinding. Factory does not trust the app as an author, so this cannot use
- * the trust of the author.
+ * the trust of the author. The issues of the Trivy scan are automated too, but
+ * a workflow of opencrvs/security files them (see trivy/issues.ts).
  */
-export function isAutomatedWorkItem(workItem: { author: string | null }, login: string): boolean {
-  return workItem.author === login;
+export function isAutomatedWorkItem(workItem: { author: string | null; url: string | null; labels: readonly string[] }, login: string): boolean {
+  return workItem.author === login || isTrivyIssue(workItem);
 }
 
 const LEARNING_RULE =
@@ -33,23 +36,28 @@ const LEARNING_RULE =
 const LESSON_IN_HANDOFF =
   'Write each such fact, its cost and the most specific context file for it (AGENTS.md, CONTEXT.md, docs/coding-standards/, docs/adr/ or .claude/skills/) under "What the factory learned" in your handoff. Planning makes each one a step of the plan.';
 
+const TRIVY_RULE = 'For an issue with the label trivy, first load the opencrvs-trivy skill. Its rules win.';
+
 /** The `runner.instructions` of each phase. Factory takes at most 1,000 characters. */
 export function automationsInstructions(): Record<'triage' | 'root-cause' | 'planning' | 'execute' | 'pr-review', string> {
   return {
-    triage: ['Each card on this board is an issue that an automated input filed.', LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
-    'root-cause': [LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
+    triage: ['Each card on this board is an issue that an automated input filed.', TRIVY_RULE, LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
+    'root-cause': [TRIVY_RULE, LEARNING_RULE, LESSON_IN_HANDOFF].join(' '),
     planning: [
+      TRIVY_RULE,
       'The plan approves itself: after submit_plan, post the plan as a comment on the issue, so that people can read it later. If the card needs a decision that only a person can make, report the outcome needs-person.',
       'Build on the Triage and Root cause handoffs on the issue, and on their failing test.',
       `${LEARNING_RULE} Add each fact from those handoffs and from this stage as a plan step: one commit that changes the most specific context file. Add only checked facts, keep them short, and fix or remove a wrong fact.`,
     ].join(' '),
     execute: [
+      TRIVY_RULE,
       `${LEARNING_RULE} If yes, change the most specific context file (AGENTS.md, CONTEXT.md, docs/coding-standards/, docs/adr/ or .claude/skills/) in the same PR, as its own commit.`,
       'Add only facts that you checked, keep them short, and fix or remove a wrong fact instead of adding a second version.',
       'The PR description has a section "What the factory learned" with each fact, what it cost and the file. Write "Nothing" when nothing changed.',
       'In opencrvs/opencrvs-core, load the opencrvs-pr-description skill and write the PR description with it, instead of the pr skill. Collect the "before" half of the proof before the first edit.',
     ].join(' '),
     'pr-review': [
+      TRIVY_RULE,
       'When this review requests changes, count the earlier reviews of this PR by Factory that requested changes. From the second one, report the outcome needs-person instead of sending the card back to Building.',
       'For a PR in opencrvs/opencrvs-core, load the opencrvs-review-checklist skill after the review and do its checks. A fail in it is a review that requests changes.',
       `${LEARNING_RULE} If yes, say so in the review, with the fact and the file.`,
@@ -89,7 +97,7 @@ export function automationsBoard(): StoredBoardInput {
   return {
     key: AUTOMATIONS_BOARD_KEY,
     name: 'Automations',
-    description: 'The issues that the automated inputs of the factory file, such as flaky E2E tests. They go to an open pull request with no approval from a person.',
+    description: 'The issues that the automated inputs of the factory file, such as flaky E2E tests, and the issues of the Trivy scan. They go to an open pull request with no approval from a person.',
     phases: [
       { key: 'intake', name: 'Intake', kind: 'resting', nextPhases: ['triage', 'root-cause', 'planning', 'pr-review', 'done', 'canceled'] },
       {

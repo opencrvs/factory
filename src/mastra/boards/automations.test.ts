@@ -96,9 +96,16 @@ describe('the Automations board', () => {
 });
 
 describe('isAutomatedWorkItem', () => {
-  test('is true only for an issue that the Factory app filed', () => {
-    assert.equal(isAutomatedWorkItem({ author: LOGIN }, LOGIN), true);
-    assert.equal(isAutomatedWorkItem({ author: 'riku' }, LOGIN), false);
-    assert.equal(isAutomatedWorkItem({ author: null }, LOGIN), false);
+  test('is true for an issue that the Factory app filed', () => {
+    const core = { url: 'https://github.com/opencrvs/opencrvs-core/issues/1', labels: ['trivy'] };
+    assert.equal(isAutomatedWorkItem({ ...core, author: LOGIN }, LOGIN), true);
+    assert.equal(isAutomatedWorkItem({ ...core, author: 'riku' }, LOGIN), false);
+    assert.equal(isAutomatedWorkItem({ ...core, author: null }, LOGIN), false);
+  });
+
+  test('is true for an issue of the Trivy scan, which a person token files in the security repository', () => {
+    const url = 'https://github.com/opencrvs/security/issues/151';
+    assert.equal(isAutomatedWorkItem({ author: 'riku', url, labels: ['trivy'] }, LOGIN), true);
+    assert.equal(isAutomatedWorkItem({ author: 'riku', url, labels: ['security-scan'] }, LOGIN), false);
   });
 });
