@@ -1,118 +1,5 @@
 # Mastra Factory (self-hosted)
 
-Mastra Factory is an open source environment for building software with coding agents. Connect your repository to turn issues into plans, implementations, and reviewed pull requests.
-
-This template runs the Factory Server entirely on infrastructure you operate, with no Mastra platform services. Keep it separate from the repository you want agents to change.
-
-Read the [documentation](https://factory.mastra.ai/) or [watch the Mastra Factory overview](https://youtu.be/iMA-Xkhj7fU).
-
-## What it uses
-
-`src/mastra/index.ts` wires each service explicitly:
-
-| Service     | Provider                                   | Configured by                       |
-| ----------- | ------------------------------------------ | ----------------------------------- |
-| Storage     | PostgreSQL with pgvector                   | `DATABASE_URL`                      |
-| Auth        | [WorkOS](https://workos.com)               | `WORKOS_*`                          |
-| Source code | Your own GitHub App                        | `GITHUB_APP_*`                      |
-| Sandboxes   | Local — agent commands run on this machine | —                                   |
-| Secrets     | AES encryption of stored credentials       | `FACTORY_CREDENTIAL_ENCRYPTION_KEY` |
-
-To change a service, replace its instance in `src/mastra/index.ts`. See [Configure your Factory](#configure-your-factory).
-
-> [!WARNING]
-> Local sandboxes run agent commands as the server's user, with access to its files and network. Use them only on a machine dedicated to this Factory. For shared or multi-tenant hosts, replace `LocalFactorySandbox` with an isolated provider such as `E2BFactorySandbox`.
-
-## Start the Factory Server
-
-1. Install dependencies with `npm install` (`npm create factory` already did this).
-1. Copy `.env.example` to `.env` (`npm create factory` already did this).
-1. Generate a credential encryption key and save it as `FACTORY_CREDENTIAL_ENCRYPTION_KEY`. Preserve it across restarts and deployments, and keep a protected backup.
-
-   ```bash
-   openssl rand -base64 32
-   ```
-
-1. Start the local PostgreSQL service and set `DATABASE_URL=postgres://factory:factory@localhost:54330/factory`:
-
-   ```bash
-   npm run db:up
-   ```
-
-1. Create a [WorkOS](https://dashboard.workos.com) application. Set `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, and a 32+ character `WORKOS_COOKIE_PASSWORD`. Add `http://localhost:4111/auth/callback` as a redirect URI.
-1. [Create a GitHub App](https://factory.mastra.ai/configure/github) and fill in the `GITHUB_APP_*` variables.
-1. Install Git and your repository's build tools on this machine, then start the server:
-
-   ```bash
-   npm run dev
-   ```
-
-Open the local URL printed by the server and sign in. The onboarding wizard asks you to select the repository agents should change and connect a model provider.
-
-## Run your first issue
-
-1. Open **Settings → Work Intake → GitHub issues**. Enable **Sync GitHub issues** and select your repository.
-1. Create a small GitHub issue, such as adding contribution guidance to the repository's README.
-1. Find the issue in **Work → Intake**, select **Investigate**, and open its session to follow the agent's work.
-
-Continue with the [issue-to-pull-request walkthrough](https://factory.mastra.ai/#create-your-first-pull-request).
-
-## Configure your Factory
-
-| Configuration                                              | What you can change                                                       |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------- |
-| [Models](https://factory.mastra.ai/configure/models)       | Provider access, personal or organization credentials, and default model. |
-| [GitHub](https://factory.mastra.ai/configure/github)       | Repository access and personal issue intake.                              |
-| [Linear](https://factory.mastra.ai/configure/linear)       | Add a `LinearIntegration` to `integrations`.                              |
-| [Jira](https://factory.mastra.ai/configure/jira)           | Add a `JiraIntegration` to `integrations`.                                |
-| [Slack](https://factory.mastra.ai/configure/slack)         | Add a `SlackIntegration` to `integrations`.                               |
-| [Auth](https://factory.mastra.ai/configure/auth)           | Replace `MastraAuthWorkos` with another auth provider.                    |
-| [Storage](https://factory.mastra.ai/configure/storage)     | Replace `PgFactoryStorage` with another Factory storage adapter.          |
-| [Sandboxes](https://factory.mastra.ai/configure/sandboxes) | Replace `LocalFactorySandbox`, for example with `E2BFactorySandbox`.      |
-
-## Deploy
-
-Run Factory as a persistent Node.js service on a virtual machine or in a container. Set `MASTRACODE_PUBLIC_URL` to the public HTTPS origin, update your WorkOS and GitHub App callback URLs to match, and supply the `.env` values through the deployment environment. Then build and start the server:
-
-```bash
-npm run build
-npm run start
-```
-
-See [self-hosting](https://factory.mastra.ai/deployment#self-host) for runtime requirements.
-
-### OpenCRVS non-prod cluster
-
-The OpenCRVS Factory runs at https://factory.opencrvs.dev in the non-prod Kubernetes cluster.
-
-- `Dockerfile` builds the server image. The image also has the tools that agents use in the local sandboxes: git, the GitHub CLI, Node.js from `opencrvs-core/.nvmrc`, pnpm and native build tools.
-- `.github/workflows/publish-image.yml` pushes the image to `ghcr.io/opencrvs/factory` on each push to `main`.
-- `.github/workflows/test.yml` runs `npm run check` and `npm test` on each pull request to `main` and on each push to `main`. It starts PostgreSQL for the tests of the findings table.
-- The Helm values, the network policy and the setup steps are in [`opencrvs-testland-infrastructure/environments/non-prod/factory`](https://github.com/opencrvs/opencrvs-testland-infrastructure/tree/develop/environments/non-prod/factory).
-
-When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM` line in `Dockerfile` and `node-version` in `.github/workflows/test.yml` too.
-
-`src/mastra/index.ts` reads these settings:
-
-| Variable | Default | What it does |
-| -------- | ------- | ------------ |
-| `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` | `2` | Automated agent runs at the same time. Minimum 1. |
-| `MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT` | `1` | Extra slots for replies from people in GitHub. |
-| `FACTORY_SESSION_MAX_IDLE_DAYS` | `7` | At start, delete the session folders that had no change for this many days. `0` turns it off. |
-| `FACTORY_ISSUE_PROJECT` | — | The organization project of the issues, such as `opencrvs/4`. A worker sets the Status of an issue as its card moves. See [The Main board](#the-main-board). |
-| `FACTORY_INPUT_MAX_ACTIVE` | `1` | The most active cards of one automated input at the same time. See [The Automations board](#the-automations-board). |
-| `FACTORY_INPUTS_OFF` | — | The automated inputs that are off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. |
-| `FACTORY_HOTFIX_LINES` | — | The supported release lines of the hotfix board, oldest first, such as `2.0.x,2.1.x`. Without it, there is no hotfix board. See [The Hotfix board](#the-hotfix-board). |
-| `FACTORY_HOTFIX_REPOSITORY` | `opencrvs/opencrvs-core` | The repository of the release lines. |
-| `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
-| `FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY` | `opencrvs/documentation` | The repository of the release notes. |
-| `FACTORY_HOTFIX_SECURITY_LABEL` | `security` | The label of a security issue, compared without case. |
-| `FACTORY_HOTFIX_SECURITY` | on | `off` turns the security mode off. See [The security mode](#the-security-mode). |
-| `FACTORY_HOTFIX_SECURITY_REPOSITORY` | `opencrvs/security` | The private repository of the security issues. |
-| `FACTORY_HOTFIX_EMBARGO_REPOSITORY` | `opencrvs/opencrvs-embargo` | The private copy of the repository of the release lines. |
-| `FACTORY_HOTFIX_PATCH_REPOSITORIES` | `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland` | Public repositories with no private copy. An empty value means none. |
-| `FACTORY_HOTFIX_SECURITY_PROJECT` | `opencrvs/17` | The organization project of the security issues. A worker sets their Status as their cards move. `off` turns it off. See [The Status on the Security project](#the-status-on-the-security-project). |
-
 ## The boards
 
 The factory has four boards. The code in `src/mastra/boards/` defines them, and each start of the server writes them into every project with `factory.upsertBoard()`. So a change to a board in the Factory UI is lost at the next start: change the board in the code. See [Change the factory](#change-the-factory).
@@ -417,6 +304,121 @@ The worker looks every 2 minutes, and acts only on the moves since its last look
   ```
 
   The third route also keeps a hotfix card where it is when the merge into `develop` closes the issue: the merge rules move it to Done. Check each route with `POST .../intake/test` before you rely on it.
+
+## About Mastra Factory
+
+Mastra Factory is an open source environment for building software with coding agents. Connect your repository to turn issues into plans, implementations, and reviewed pull requests.
+
+This template runs the Factory Server entirely on infrastructure you operate, with no Mastra platform services. Keep it separate from the repository you want agents to change.
+
+Read the [documentation](https://factory.mastra.ai/) or [watch the Mastra Factory overview](https://youtu.be/iMA-Xkhj7fU).
+
+## What it uses
+
+`src/mastra/index.ts` wires each service explicitly:
+
+| Service     | Provider                                   | Configured by                       |
+| ----------- | ------------------------------------------ | ----------------------------------- |
+| Storage     | PostgreSQL with pgvector                   | `DATABASE_URL`                      |
+| Auth        | [WorkOS](https://workos.com)               | `WORKOS_*`                          |
+| Source code | Your own GitHub App                        | `GITHUB_APP_*`                      |
+| Sandboxes   | Local — agent commands run on this machine | —                                   |
+| Secrets     | AES encryption of stored credentials       | `FACTORY_CREDENTIAL_ENCRYPTION_KEY` |
+
+To change a service, replace its instance in `src/mastra/index.ts`. See [Configure your Factory](#configure-your-factory).
+
+> [!WARNING]
+> Local sandboxes run agent commands as the server's user, with access to its files and network. Use them only on a machine dedicated to this Factory. For shared or multi-tenant hosts, replace `LocalFactorySandbox` with an isolated provider such as `E2BFactorySandbox`.
+
+## Start the Factory Server
+
+1. Install dependencies with `npm install` (`npm create factory` already did this).
+1. Copy `.env.example` to `.env` (`npm create factory` already did this).
+1. Generate a credential encryption key and save it as `FACTORY_CREDENTIAL_ENCRYPTION_KEY`. Preserve it across restarts and deployments, and keep a protected backup.
+
+   ```bash
+   openssl rand -base64 32
+   ```
+
+1. Start the local PostgreSQL service and set `DATABASE_URL=postgres://factory:factory@localhost:54330/factory`:
+
+   ```bash
+   npm run db:up
+   ```
+
+1. Create a [WorkOS](https://dashboard.workos.com) application. Set `WORKOS_API_KEY`, `WORKOS_CLIENT_ID`, and a 32+ character `WORKOS_COOKIE_PASSWORD`. Add `http://localhost:4111/auth/callback` as a redirect URI.
+1. [Create a GitHub App](https://factory.mastra.ai/configure/github) and fill in the `GITHUB_APP_*` variables.
+1. Install Git and your repository's build tools on this machine, then start the server:
+
+   ```bash
+   npm run dev
+   ```
+
+Open the local URL printed by the server and sign in. The onboarding wizard asks you to select the repository agents should change and connect a model provider.
+
+## Run your first issue
+
+1. Open **Settings → Work Intake → GitHub issues**. Enable **Sync GitHub issues** and select your repository.
+1. Create a small GitHub issue, such as adding contribution guidance to the repository's README.
+1. Find the issue in **Work → Intake**, select **Investigate**, and open its session to follow the agent's work.
+
+Continue with the [issue-to-pull-request walkthrough](https://factory.mastra.ai/#create-your-first-pull-request).
+
+## Configure your Factory
+
+| Configuration                                              | What you can change                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [Models](https://factory.mastra.ai/configure/models)       | Provider access, personal or organization credentials, and default model. |
+| [GitHub](https://factory.mastra.ai/configure/github)       | Repository access and personal issue intake.                              |
+| [Linear](https://factory.mastra.ai/configure/linear)       | Add a `LinearIntegration` to `integrations`.                              |
+| [Jira](https://factory.mastra.ai/configure/jira)           | Add a `JiraIntegration` to `integrations`.                                |
+| [Slack](https://factory.mastra.ai/configure/slack)         | Add a `SlackIntegration` to `integrations`.                               |
+| [Auth](https://factory.mastra.ai/configure/auth)           | Replace `MastraAuthWorkos` with another auth provider.                    |
+| [Storage](https://factory.mastra.ai/configure/storage)     | Replace `PgFactoryStorage` with another Factory storage adapter.          |
+| [Sandboxes](https://factory.mastra.ai/configure/sandboxes) | Replace `LocalFactorySandbox`, for example with `E2BFactorySandbox`.      |
+
+## Deploy
+
+Run Factory as a persistent Node.js service on a virtual machine or in a container. Set `MASTRACODE_PUBLIC_URL` to the public HTTPS origin, update your WorkOS and GitHub App callback URLs to match, and supply the `.env` values through the deployment environment. Then build and start the server:
+
+```bash
+npm run build
+npm run start
+```
+
+See [self-hosting](https://factory.mastra.ai/deployment#self-host) for runtime requirements.
+
+### OpenCRVS non-prod cluster
+
+The OpenCRVS Factory runs at https://factory.opencrvs.dev in the non-prod Kubernetes cluster.
+
+- `Dockerfile` builds the server image. The image also has the tools that agents use in the local sandboxes: git, the GitHub CLI, Node.js from `opencrvs-core/.nvmrc`, pnpm and native build tools.
+- `.github/workflows/publish-image.yml` pushes the image to `ghcr.io/opencrvs/factory` on each push to `main`.
+- `.github/workflows/test.yml` runs `npm run check` and `npm test` on each pull request to `main` and on each push to `main`. It starts PostgreSQL for the tests of the findings table.
+- The Helm values, the network policy and the setup steps are in [`opencrvs-testland-infrastructure/environments/non-prod/factory`](https://github.com/opencrvs/opencrvs-testland-infrastructure/tree/develop/environments/non-prod/factory).
+
+When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM` line in `Dockerfile` and `node-version` in `.github/workflows/test.yml` too.
+
+`src/mastra/index.ts` reads these settings:
+
+| Variable | Default | What it does |
+| -------- | ------- | ------------ |
+| `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` | `2` | Automated agent runs at the same time. Minimum 1. |
+| `MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT` | `1` | Extra slots for replies from people in GitHub. |
+| `FACTORY_SESSION_MAX_IDLE_DAYS` | `7` | At start, delete the session folders that had no change for this many days. `0` turns it off. |
+| `FACTORY_ISSUE_PROJECT` | — | The organization project of the issues, such as `opencrvs/4`. A worker sets the Status of an issue as its card moves. See [The Main board](#the-main-board). |
+| `FACTORY_INPUT_MAX_ACTIVE` | `1` | The most active cards of one automated input at the same time. See [The Automations board](#the-automations-board). |
+| `FACTORY_INPUTS_OFF` | — | The automated inputs that are off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. |
+| `FACTORY_HOTFIX_LINES` | — | The supported release lines of the hotfix board, oldest first, such as `2.0.x,2.1.x`. Without it, there is no hotfix board. See [The Hotfix board](#the-hotfix-board). |
+| `FACTORY_HOTFIX_REPOSITORY` | `opencrvs/opencrvs-core` | The repository of the release lines. |
+| `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
+| `FACTORY_HOTFIX_DOCUMENTATION_REPOSITORY` | `opencrvs/documentation` | The repository of the release notes. |
+| `FACTORY_HOTFIX_SECURITY_LABEL` | `security` | The label of a security issue, compared without case. |
+| `FACTORY_HOTFIX_SECURITY` | on | `off` turns the security mode off. See [The security mode](#the-security-mode). |
+| `FACTORY_HOTFIX_SECURITY_REPOSITORY` | `opencrvs/security` | The private repository of the security issues. |
+| `FACTORY_HOTFIX_EMBARGO_REPOSITORY` | `opencrvs/opencrvs-embargo` | The private copy of the repository of the release lines. |
+| `FACTORY_HOTFIX_PATCH_REPOSITORIES` | `opencrvs/opencrvs-countryconfig,opencrvs/opencrvs-farajaland` | Public repositories with no private copy. An empty value means none. |
+| `FACTORY_HOTFIX_SECURITY_PROJECT` | `opencrvs/17` | The organization project of the security issues. A worker sets their Status as their cards move. `off` turns it off. See [The Status on the Security project](#the-status-on-the-security-project). |
 
 ## Change the factory
 
