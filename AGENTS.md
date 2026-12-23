@@ -50,6 +50,13 @@ Read the docs BEFORE any Mastra work. Never rely on cached knowledge — APIs ch
 - A pod on the node of Traefik cannot reach the public address of the E2E environment, because Traefik takes the ports 80 and 443 of that node as host ports. So a test pod never runs on the node of Traefik.
 - A test pod and an E2E run of CI share the E2E environment, and CI clears its data. `e2e_run_test` refuses to start while a CI run uses it, and `e2e_test_result` warns when a CI run started during the test.
 
+## Slack questions
+
+- With SLACK_BOT_TOKEN and SLACK_QUESTIONS_CHANNEL_ID, every session gets `ask_team_in_slack` (`slack-questions.ts`). It posts the questions in that channel as the Factory Slack app.
+- Factory follows only the Slack threads that it started from a mention, so a plain reply under the question reaches no session. So the tool records each question in the table `opencrvs_slack_questions`, with the session that asked and the phase of its card (`slack-question-store.ts`). Every 2 minutes, a worker reads the threads that have new replies and sends the replies of people to that session as a `factory-session` notification, which wakes it (`slack-question-replies.ts`). It skips the messages of bots, the agent's own replies too. After 7 days it stops reading a thread.
+- The session that asked gets two more tools. `reply_in_slack_thread` posts in the thread of its question, at most 10 times. `continue_after_team_answer` moves its card from Needs a person back to the phase that asked, after a person replied. index.ts lists the phases it may move a card back to. Disclose and Release are not in the list, because only a person starts them.
+- The Slack app needs `channels:history` to read the threads (`groups:history` for a private channel), and `users:read` to show the names of people. Without `users:read`, the replies show user ids.
+
 ## The GitHub App
 
 - The Factory GitHub App (`opencrvs-factory`) can write issues, pull requests, contents, workflows and organization projects. It can only read commit statuses and checks, so it cannot post a commit status or a check run.

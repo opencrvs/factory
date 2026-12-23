@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import { MemoryQuestionStore } from './slack-question-store.ts';
+import type { QuestionCards } from './slack-question-replies.ts';
 import { createAskTeamTool, DAILY_POST_LIMIT, ITEM_COOLDOWN_MS, SlackQuestionsIntegration } from './slack-questions.ts';
 
 const BOT_TOKEN = 'xoxb-test-token';
@@ -152,6 +154,100 @@ describe('ask_team_in_slack', () => {
     assert.notEqual(result.posted, true);
     assert.equal(slack.requests.length, 0);
   });
+});
+
+describe('ask_team_in_slack with a questions table', () => {
+  const address = { orgId: 'org', factoryProjectId: 'project', sessionId: 'session-1', threadId: 'thread-1', resourceId: 'project' };
+  const cards: QuestionCards = {
+    findActiveRunBindingForSession: async () => ({ workItemId: 'card-1' }),
+    get: async ({ id }) => ({ id, orgId: 'org', factoryProjectId: 'project', board: 'hotfix', stages: ['planning'], revision: 3 }),
+    commitRuleEvaluation: async () => ({ status: 'committed' }),
+  };
+
+  function setupWithStore(options: { cards?: QuestionCards; sessionKnown?: boolean } = {}) {
+    const store = new MemoryQuestionStore();
+    const bodies: Array<{ text: string }> = [];
+    const tool = createAskTeamTool({
+      botToken: BOT_TOKEN,
+      channelId: CHANNEL,
+      publicUrl: 'https://factory.opencrvs.dev',
+      store,
+      cards: () => options.cards ?? cards,
+      sessionAddress: () => (options.sessionKnown === false ? null : address),
+      now: () => Date.UTC(2026, 11, 1),
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return slackOk();
+      },
+    });
+    const ask = () => tool.execute!({ issueUrl: ISSUE, questions: ['Close it?'] }, {} as never) as Promise<{ posted: boolean; message: string }>;
+    return { store, bodies, ask };
+  }
+
+  test('records the question, the session and the phase of its card', async () => {
+    const { store, bodies, ask } = setupWithStore();
+
+    const result = await ask();
+
+    assert.equal(result.posted, true);
+    assert.match(result.message, /come to this session as a notification/);
+    assert.match(bodies[0]!.text, /Answer in this thread\. The agent that asked reads the replies within a few minutes/);
+    assert.doesNotMatch(bodies[0]!.text, /mention the Factory app/);
+    const [row] = await store.open();
+    assert.equal(row!.ts, '1764576000.000100');
+    assert.equal(row!.channel, CHANNEL);
+    assert.equal(row!.sessionId, 'session-1');
+    assert.equal(row!.threadId, 'thread-1');
+    assert.equal(row!.item, 'opencrvs/opencrvs-core#123');
+    assert.equal(row!.workItemId, 'card-1');
+    assert.equal(row!.askedPhase, 'planning');
+  });
+
+  test('records a session with no card', async () => {
+    const { store, ask } = setupWithStore({ cards: { ...cards, findActiveRunBindingForSession: async () => null } });
+
+    await ask();
+
+    const [row] = await store.open();
+    assert.equal(row!.workItemId, null);
+    assert.equal(row!.askedPhase, null);
+  });
+
+  test('keeps the mention text when it does not know the session', async () => {
+    const { store, bodies, ask } = setupWithStore({ sessionKnown: false });
+
+    const result = await ask();
+
+    assert.equal(result.posted, true);
+    assert.match(bodies[0]!.text, /mention the Factory app/);
+    assert.deepEqual(await store.open(), []);
+  });
+
+  test('tells the agent when the question is posted but not recorded', async () => {
+    const { store, ask } = setupWithStore();
+    store.add = async () => {
+      throw new Error('database down');
+    };
+
+    const result = await ask();
+
+    assert.equal(result.posted, true);
+    assert.doesNotMatch(result.message, /notification within/);
+  });
+});
+
+test('with a questions table, the integration also gives the reply tools', async () => {
+  const integration = new SlackQuestionsIntegration({
+    botToken: BOT_TOKEN,
+    channelId: CHANNEL,
+    store: new MemoryQuestionStore(),
+    cards: () => ({}) as QuestionCards,
+    resume: { from: 'needs-person', to: { hotfix: ['planning'] } },
+  });
+
+  assert.deepEqual(Object.keys(await integration.agentTools()), ['ask_team_in_slack', 'reply_in_slack_thread', 'continue_after_team_answer']);
+  assert.equal(integration.diagnostics().readsReplies, true);
+  assert.deepEqual(integration.workers({} as never), []);
 });
 
 test('the integration gives every session the tool', async () => {

@@ -25,7 +25,7 @@ import type { WorkItemsStorage } from '@mastra/factory/storage/domains/work-item
 import { PgFactoryStorage, PgVector } from '@mastra/pg';
 
 import { ApproverReviewIntegration, githubAppReviewer, parseGithubLogins } from './approver-review';
-import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, START_LABEL } from './boards/automations';
+import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem, NEEDS_PERSON_PHASE, START_LABEL } from './boards/automations';
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard } from './boards/hotfix';
 import { mainBoard } from './boards/main';
 import { RELEASE_BOARD_KEY, RELEASE_PHASES, releaseBoard } from './boards/release';
@@ -62,6 +62,7 @@ import { githubAppPullRequestAssignee, PullRequestAssigneeIntegration } from './
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { ClaudeReviewRequestIntegration, githubAppClaudeReviewRequest } from './claude-review-request';
 import { removeIdleSessionFolders } from './session-cleanup';
+import { PgQuestionStore } from './slack-question-store';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { trivyGithubRules } from './trivy/rules';
 import { PatchedMastraAuthWorkos } from './workos-auth';
@@ -126,8 +127,8 @@ function optionalEnv(name: string): string | undefined {
  * Factory's Slack app. People mention it in a Slack thread to start a
  * session, after they link their Slack account to Factory one time. With
  * SLACK_QUESTIONS_CHANNEL_ID, agents can also ask the team blocking questions
- * in that channel (see slack-questions.ts). Without SLACK_BOT_TOKEN, Factory
- * has no Slack.
+ * in that channel, and read the replies in its threads (see slack-questions.ts).
+ * Without SLACK_BOT_TOKEN, Factory has no Slack.
  */
 function slackIntegrations(): FactoryIntegration[] {
   const botToken = optionalEnv('SLACK_BOT_TOKEN');
@@ -145,7 +146,26 @@ function slackIntegrations(): FactoryIntegration[] {
       oidcRedirectBaseUrl: publicUrl,
       uiOrigin: publicUrl,
     }),
-    ...(questionsChannelId ? [new SlackQuestionsIntegration({ botToken, channelId: questionsChannelId, publicUrl })] : []),
+    ...(questionsChannelId
+      ? [
+          new SlackQuestionsIntegration({
+            botToken,
+            channelId: questionsChannelId,
+            publicUrl,
+            store: slackQuestionStore,
+            cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
+            // After the team answers in Slack, the agent may move a card from Needs a person back to
+            // the phase that asked. Not to a phase that only a person starts, such as Disclose or Release.
+            resume: {
+              from: NEEDS_PERSON_PHASE,
+              to: {
+                [AUTOMATIONS_BOARD_KEY]: ['triage', 'root-cause', 'planning', 'execute', 'pr-review'],
+                [HOTFIX_BOARD_KEY]: [HOTFIX_PHASES.check, HOTFIX_PHASES.planning, HOTFIX_PHASES.build, HOTFIX_PHASES.review, HOTFIX_PHASES.forwardMerge],
+              },
+            },
+          }),
+        ]
+      : []),
   ];
 }
 
@@ -281,6 +301,10 @@ function hotfixIntegrations(): FactoryIntegration[] {
  */
 const findingStore = new PgFindingStore({ connectionString: databaseUrl });
 await findingStore.migrate();
+
+/** The questions that agents asked in Slack, so that a worker can send the replies to the sessions that asked. */
+const slackQuestionStore = optionalEnv('SLACK_BOT_TOKEN') && optionalEnv('SLACK_QUESTIONS_CHANNEL_ID') ? new PgQuestionStore({ connectionString: databaseUrl }) : undefined;
+await slackQuestionStore?.migrate();
 const findingsRepository = parseRepositoryRef(process.env.FACTORY_FINDINGS_REPOSITORY, { owner: 'opencrvs', repo: 'opencrvs-core' });
 const fileFinding = createFileFindingTool({
   store: findingStore,
