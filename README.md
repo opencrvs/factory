@@ -514,7 +514,15 @@ To try your change, run `npm run dev` and open http://localhost:4111. You must s
    kubectl -n factory rollout restart deployment/factory
    ```
 
-   A restart stops every agent run that is in progress, and Factory does not restart them. Before you restart, look in the table `factory_open_runs` for runs with a recent heartbeat. Wait for them to finish, or tell their owners. After the restart, start the stopped runs again.
+   A restart stops every agent run that is in progress. Before you restart, look in the table `factory_open_runs` for runs with a recent heartbeat. Wait for them to finish, or tell their owners. After the restart, Factory tries to start the stopped runs again. Check that they run, and retry a run that failed.
+
+   The deployment must use the strategy `Recreate`, so that the old pod stops before the new one starts. Factory expects one server: with a rolling update, both pods resume the same runs for about a minute. The opencrvs-addon chart has no value for the strategy, so the strategy is set with a patch, and `helm upgrade` keeps it:
+
+   ```bash
+   kubectl -n factory patch deployment factory --type merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+   ```
+
+   Each session thread has a lock file in `/data/home/.local/share/mastracode/locks`, with the PID of the server that holds it. The server does not remove its locks when it stops, and in a new pod another process can have the same PID. So `docker-entrypoint.sh` deletes all the lock files before the server starts. Without that, the stopped runs fail with "Thread ... is locked by another process".
 4. When the server starts, it writes the boards. Check the log for `[boards] Factory refused the board`.
 
 ## Scripts
