@@ -40,7 +40,7 @@ If the tool rejects the issue, stop and report the outcome that goes to a person
 3. Run the gates of the plan, then push: `git push origin <head>`. The push adds your commits to the linked branch. Never delete the branch or force-push it, because that removes the link.
 4. Open the pull request with `gh pr create --repo opencrvs/opencrvs-core --base <base> --head <head> --title "<title>" --body-file <file>`. Run it as a command of its own: Factory links a pull request to this card only when the output of the command has exactly one pull request URL. Do not use `source_control_create_change_request`: it opens the pull request into the default branch. Write the description with the `opencrvs-pr-description` skill, and put `Fixes #<issue>` in it. A merge into a release line does not close the issue. The merge into `develop` closes it at the end.
 5. If a pull request from `<head>` is already open, push to it. Do not open a second one.
-6. Wait until the `factory-work-item` signal lists the pull request under Sources, and then report the outcome that goes to Review.
+6. Wait until the `factory-work-item` signal lists the pull request under Sources, and then report the outcome that goes to Review. For a security card, report the outcome `embargo-review` instead, which goes to Waiting for review: Factory cannot review a pull request of `opencrvs-embargo` (see "Security cards").
 
 ## Security issues
 
@@ -118,4 +118,4 @@ Check also these rules:
 - The change is only the fix and its test. It does not change the versions in `package.json`.
 - The `CHANGELOG.md` entry is under the topmost section of the line, in the correct subsection, with a link to the issue, and it follows the `opencrvs-changelog` skill.
 - A security fix in a public repository follows the security rules above. A pull request that describes the vulnerability requests changes.
-- For a security card, the pull request is in `opencrvs-embargo`, which is private. There the review and the test report can describe the vulnerability, and you can test with the real steps. Request changes when the `CHANGELOG.md` entry or a code comment describes the vulnerability (the diff becomes public at the disclosure), when the description has a closing keyword for the security issue, or when a part of the fix is in a public repository.
+- A security card does not come to Review. Factory starts the review session in the repository of the issue, opencrvs/security, and cannot check out the pull request of `opencrvs-embargo` there, so the commands of the session fail. If a security card is here, move it to Waiting for review (`embargo-review`) and stop. Claude Code and people review its pull request on GitHub.

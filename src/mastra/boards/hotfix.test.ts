@@ -28,10 +28,10 @@ describe('the hotfix board', () => {
     assert.equal(board.name, 'Hotfix');
     assert.deepEqual(
       board.phases.map(({ key }) => key),
-      ['intake', 'check', 'planning', 'execute', 'pr-review', 'forward-merge', 'merging', 'disclosure', 'disclose', 'needs-person', 'release', 'done', 'canceled'],
+      ['intake', 'check', 'planning', 'execute', 'pr-review', 'embargo-review', 'forward-merge', 'merging', 'disclosure', 'disclose', 'needs-person', 'release', 'done', 'canceled'],
     );
     assert.equal(board.phases[0]?.kind, 'resting');
-    for (const key of ['merging', 'disclosure', 'needs-person']) assert.equal(phase(key).kind, 'resting', key);
+    for (const key of ['embargo-review', 'merging', 'disclosure', 'needs-person']) assert.equal(phase(key).kind, 'resting', key);
     // A merge sends a card to the first terminal phase, a closed pull request card to the second.
     assert.deepEqual(
       board.phases.filter(({ kind }) => kind === 'terminal').map(({ key }) => key),

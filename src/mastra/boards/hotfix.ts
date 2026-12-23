@@ -15,6 +15,7 @@ export const HOTFIX_PHASES = {
   planning: 'planning',
   build: 'execute',
   review: 'pr-review',
+  embargoReview: 'embargo-review',
   forwardMerge: 'forward-merge',
   merging: 'merging',
   disclosureWait: 'disclosure',
@@ -25,7 +26,7 @@ export const HOTFIX_PHASES = {
   canceled: 'canceled',
 } as const;
 
-const { intake, check, review, forwardMerge, merging, disclosureWait, disclose, needsPerson, release, done, canceled } = HOTFIX_PHASES;
+const { intake, check, review, embargoReview, forwardMerge, merging, disclosureWait, disclose, needsPerson, release, done, canceled } = HOTFIX_PHASES;
 
 const NEVER_MERGE = 'Never merge a pull request: people review and merge every pull request (AI policy).';
 
@@ -61,6 +62,7 @@ export function hotfixInstructions(config: HotfixConfig): Record<'check' | 'plan
       'Open the pull request from that branch into release/<line> with gh pr create, not with source_control_create_change_request, which opens it into the default branch.',
       'Add the CHANGELOG.md entry. For a security issue, follow the security rules of the skill.',
       security ? `For a security card, work in the checkout of ${repositoryName(security.embargo)} and push nothing to a public repository.` : '',
+      security ? 'When its pull request is open, report the outcome embargo-review, not review: Factory cannot review it.' : '',
       NEVER_MERGE,
     ]
       .filter(Boolean)
@@ -69,7 +71,7 @@ export function hotfixInstructions(config: HotfixConfig): Record<'check' | 'plan
       'This pull request goes into a release line. Load the opencrvs-hotfix skill and check its rules too:',
       'the change is only the fix, the CHANGELOG.md entry is under the topmost section of the line, and a security fix does not describe the vulnerability.',
       'For a security fix in a public repository, your review and your test report do not describe the vulnerability either: they are public.',
-      security ? `A pull request of ${repositoryName(security.embargo)} is private: there the review can describe it.` : '',
+      security ? `Factory cannot check out a pull request of ${repositoryName(security.embargo)}. For a security card, move the card to Waiting for review and stop: Claude Code and people review it on GitHub.` : '',
       NEVER_MERGE,
     ]
       .filter(Boolean)
@@ -111,9 +113,14 @@ export function hotfixInstructions(config: HotfixConfig): Record<'check' | 'plan
  *
  * A security card (an issue of the security repository, see
  * hotfix/security.ts) takes the same path, but all its pull requests are in
- * the private embargo repository. When they are merged, it waits in Waiting
- * for disclosure. A person moves it to Disclose when people are ready to
- * release, and the agent opens the public pull requests. Then the card waits
+ * the private embargo repository. It skips Review: Factory starts the review
+ * session in the repository of the issue (the security repository), where the
+ * pull request is not, so the session cannot check it out. The card waits in
+ * Waiting for review instead, and Claude Code and people review the pull
+ * request on GitHub (see claude-review-request.ts). When its pull requests
+ * are merged, it waits in Waiting for disclosure. A person moves it to
+ * Disclose when people are ready to release, and the agent opens the public
+ * pull requests. Then the card waits
  * in Waiting for merges, and goes to Done when they are merged.
  *
  * The phases keep the keys of Factory's Work board (`planning`, `execute`,
@@ -186,13 +193,27 @@ export function hotfixBoard(config: HotfixConfig): StoredBoardInput {
         runner: { ...execute.runner, instructions: instructions.execute },
         autoStart: true,
         // forward-merge: the GitHub rules move the card there when the original pull request merges.
-        nextPhases: [review, 'planning', forwardMerge, needsPerson, done, canceled],
-        outcomes: [...(execute.outcomes ?? []), toNeedsPerson],
+        nextPhases: [review, embargoReview, 'planning', forwardMerge, needsPerson, done, canceled],
+        outcomes: [
+          ...(execute.outcomes ?? []),
+          { key: embargoReview, label: 'Security card: the pull request in the embargo repository is open', to: embargoReview },
+          toNeedsPerson,
+        ],
       },
       {
         ...pullRequestReview,
         runner: { ...pullRequestReview.runner, instructions: instructions['pr-review'] },
-        nextPhases: [intake, 'planning', 'execute', forwardMerge, needsPerson, done, canceled],
+        // embargo-review: a security card that came here by mistake. Factory cannot review its pull request.
+        nextPhases: [intake, 'planning', 'execute', embargoReview, forwardMerge, needsPerson, done, canceled],
+      },
+      {
+        key: embargoReview,
+        name: 'Waiting for review',
+        description:
+          'Security cards only. The original pull request is open in the embargo repository. Factory cannot review it there, so Claude Code and people review it on GitHub. To have the agent change the fix, move the card to Building. When a person merges the pull request, the card goes to Forward merge.',
+        kind: 'resting',
+        // forward-merge: the GitHub rules move the card there when the original pull request merges.
+        nextPhases: [forwardMerge, 'execute', needsPerson, done, canceled],
       },
       {
         key: forwardMerge,
@@ -249,7 +270,7 @@ export function hotfixBoard(config: HotfixConfig): StoredBoardInput {
         name: 'Needs a person',
         description: 'A person closed a pull request without a merge, the factory skipped a target, a release stopped, or an agent cannot go on. A person decides what happens next.',
         kind: 'resting',
-        nextPhases: [intake, check, 'planning', 'execute', review, forwardMerge, merging, disclosureWait, disclose, release, done, canceled],
+        nextPhases: [intake, check, 'planning', 'execute', review, embargoReview, forwardMerge, merging, disclosureWait, disclose, release, done, canceled],
       },
       {
         key: release,

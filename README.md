@@ -255,8 +255,8 @@ A hotfix issue in `opencrvs/security` is a vulnerability that is not public yet.
 flowchart LR
   check[Check] --> planning[Planning]
   planning --> execute[Building, in opencrvs-embargo]
-  execute --> review[Review]
-  review ==>|a person merges the original pull request| forwardMerge[Forward merge, in opencrvs-embargo]
+  execute --> embargoReview([Waiting for review])
+  embargoReview ==>|a person merges the original pull request| forwardMerge[Forward merge, in opencrvs-embargo]
   forwardMerge --> merging([Waiting for merges])
   merging -->|last private pull request merged| disclosureWait([Waiting for disclosure])
   disclosureWait ==>|a person, when we are ready to release| disclose[Disclose]
@@ -278,7 +278,7 @@ flowchart LR
    The embargo pull request is private, so its title and description can describe the vulnerability and show the proof. The `CHANGELOG.md` entry and code comments must not, because the diff becomes public at disclosure. Commit messages also stay neutral, as an extra safety step.
 
    A change to a public repository that has no private copy (`FACTORY_HOTFIX_PATCH_REPOSITORIES`) is saved on the security issue as a patch (`hotfix_save_patch`).
-4. **Review**: Factory normally links a pull request to a card only when both are in the same repository. So the rule `pullRequestOpened` in `hotfix/rules.ts` links every pull request of a security card (private and public) to the card. This lets the security card go to Review like a normal hotfix. **Forward merge** works the same as for a normal hotfix, but in the embargo repository. It also does any extra work that the plan lists for a target, for example a codemod on `develop`.
+4. **Waiting for review**: Factory normally links a pull request to a card only when both are in the same repository. So the rule `pullRequestOpened` in `hotfix/rules.ts` links every pull request of a security card (private and public) to the card. A security card skips **Review**: Factory starts the review session in the repository of the issue (`opencrvs/security`), where the pull request is not, so the session cannot check it out, and none of its commands work. The agent reports the outcome `embargo-review` instead of `review`, and the rule sends Factory's own move to Review to **Waiting for review** too. There Claude Code and people review the pull request on GitHub. The release branches have no `claude-review.yml`, so the factory starts the Claude review with the comment `@claude review` (`claude-review-request.ts`). To have the agent change the fix, move the card back to **Building**. When a person merges the pull request, the card goes to **Forward merge**. **Forward merge** works the same as for a normal hotfix, but in the embargo repository. It also does any extra work that the plan lists for a target, for example a codemod on `develop`.
 5. **Waiting for disclosure**: when all pull requests in the embargo repository are merged, the card waits here.
 6. **Disclose**: when we are ready to release, a person moves the card here. The agent records the disclosure on the security issue and opens the public pull requests:
    - in opencrvs-core, from `security/<issue>-<base without dots>` (for example `security/137-20x`), with the changes of the merged embargo pull requests.

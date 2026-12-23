@@ -451,8 +451,22 @@ describe('hotfixGithubRules', () => {
     const intake = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE, intake: true }));
     assert.equal((intake as { idempotencyKey?: string }).idempotencyKey, 'other:intake');
     assert.deepEqual((intake as { attachTo?: unknown }).attachTo, { workItemId: 'card-1' });
-    // The second evaluation moves the card to Review. The rule does not change it.
-    const move = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE }));
+    // The second evaluation moves a hotfix card of the repository of the release lines to Review. The rule does not change it.
+    const move = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: CORE }));
     assert.deepEqual(move, review);
+  });
+
+  test('move a security card to Waiting for review, not to Review: Factory cannot check out its pull request', async () => {
+    const review = { type: 'transition', idempotencyKey: 'other:review', board: 'hotfix', stage: 'pr-review' } as const;
+    const rules = hotfixGithubRules(options(async () => embargoStatus()), { pullRequestOpened: async () => review });
+    const move = await rules.pullRequestOpened!(context({ board: 'hotfix', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE }));
+    assert.deepEqual(move, { ...review, stage: 'embargo-review' });
+    // A card on another board keeps the move.
+    assert.deepEqual(await rules.pullRequestOpened!(context({ board: 'work', stages: ['execute'], headBranch: 'hotfix/1-20x', number: 67, repository: EMBARGO, url: SECURITY_ISSUE })), review);
+  });
+
+  test('move a security card from Waiting for review to Forward merge when its original pull request merges', () => {
+    const waiting = securityStatus([null, null], { started: false, states: [null, null, null] }, 'forward-missing');
+    assert.equal(hotfixMove(waiting, ev(10, 'hotfix/1-20x', EMBARGO), 'embargo-review', PHASES)?.stage, 'forward-merge');
   });
 });

@@ -51,7 +51,7 @@ export interface HotfixRulesOptions {
   /** The key of the hotfix board. */
   boardKey: string;
   /** The phase keys that the rules move cards to and from. */
-  phases: { build: string; forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string; disclosureWait: string; disclose: string };
+  phases: { build: string; review: string; embargoReview: string; forwardMerge: string; merging: string; needsPerson: string; done: string; canceled: string; disclosureWait: string; disclose: string };
   /** The issue of a card: in the repository of the release lines, or in the security repository. Null for every other card. */
   issueOf: (item: { url: string | null } | undefined) => HotfixIssueRef | null;
   /** Reads the hotfix of an issue on GitHub. */
@@ -245,6 +245,11 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
    * A sync pull request attaches too. But it is not the fix: when the agent
    * opens it in Building, the second evaluation must not move the card to
    * Review. The card goes to Needs a person with the outcome of the agent.
+   *
+   * A security card skips Review: Factory starts the review session in the
+   * repository of the issue, where the pull request is not, and the session
+   * cannot check it out. So the second evaluation moves it to Waiting for
+   * review instead, where Claude Code and people review the pull request.
    */
   const opened = async (context: RuleContext): Promise<RuleDecision> => {
     const other = fallback('pullRequestOpened');
@@ -254,6 +259,9 @@ export function hotfixGithubRules(options: HotfixRulesOptions, base: GithubRuleO
     const sync = issue !== null && isSync(context, issue);
     if (sync && context.pullRequestIntake !== true) return undefined;
     const decision = other ? await other(context) : undefined;
+    if (onBoard && issue?.security && decision?.type === 'transition' && decision.stage === options.phases.review) {
+      return { ...decision, stage: options.phases.embargoReview };
+    }
     if (!onBoard || context.pullRequestIntake !== true) return decision;
     if (!decision || decision.type !== 'upsertLinkedWorkItem' || decision.attachTo || decision.closesIssue) return decision;
     // Only a pull request that the factory opened. The card of the pull request of a person stays as it is.

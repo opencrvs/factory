@@ -60,6 +60,7 @@ import { ReleaseIntegration } from './release/integration';
 import { releaseGithubRules } from './release/rules';
 import { githubAppPullRequestAssignee, PullRequestAssigneeIntegration } from './pull-request-assignee';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
+import { ClaudeReviewRequestIntegration, githubAppClaudeReviewRequest } from './claude-review-request';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { trivyGithubRules } from './trivy/rules';
@@ -475,6 +476,11 @@ export const factory = new MastraFactory({
     // after the tests, so the reviewer can try the change (see
     // pull-request-labels.ts).
     new PullRequestLabelsIntegration({ labels: ['🔒 Keep e2e'], github: githubAppPullRequestLabels(github) }),
+    // Each pull request that an agent opens into a branch without
+    // claude-review.yml, such as a release line, gets the comment
+    // "@claude review", which starts the workflow from the default branch
+    // (see claude-review-request.ts).
+    new ClaudeReviewRequestIntegration({ github: githubAppClaudeReviewRequest(github) }),
   ],
   // Runs agent commands on this machine as the server user, under
   // ~/.mastracode/web/sandboxes.
