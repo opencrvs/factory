@@ -34,6 +34,15 @@ How to read the diagrams:
 
 On every board, people review and merge all pull requests. The factory never merges a pull request. A person can move a card to another stage at any time, if the board allows that move.
 
+On every board, each pull request that the factory opens gets a person as its assignee (`pull-request-assignee.ts`). The factory picks the first of these that has a GitHub login with access to the repository:
+
+1. the last person who moved the card or approved a plan or run on it,
+2. the person who added the label that brought the issue into Intake (Factory does not record this, so the factory reads the label events of the issue on GitHub),
+3. the person who started the card's session,
+4. the person who opened the issue.
+
+Bots never count. A card that an automated input filed (the Automations board) gets an assignee only when a person moved it or approved a run on it. Factory knows people by their WorkOS user, so it finds their GitHub login in `FACTORY_GITHUB_LOGINS` (`<WorkOS user id>=<GitHub login>`) or in their GitHub sign-in identity in WorkOS.
+
 ### The Main board
 
 The Main board is for everyday work on the minor release we are building now. A person picks an issue for that release and adds it to the board. This board is Factory's standard Work board without the Triage stage. Nothing starts by itself, and a person must approve every plan.

@@ -10,7 +10,7 @@ const PULL_REQUEST_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const WORKOS_USER_ID = /^user_[A-Za-z0-9]+$/;
 /** Factory writes this audit event when a person approves a parked run, such as a plan, from the card or the attention list. */
-const RUN_APPROVED = 'factory.run.approved';
+export const RUN_APPROVED = 'factory.run.approved';
 const AUDIT_PAGE_SIZE = 100;
 const AUDIT_MAX_PAGES = 10;
 const WORKOS_TIMEOUT_MS = 10_000;
@@ -157,30 +157,12 @@ export class ApproverReviewIntegration implements FactoryIntegration {
 
 export function createApproverReviewTool(options: ApproverReviewOptions) {
   const sessionAddress = options.sessionAddress ?? getFactorySessionAddress;
-  const request = options.fetch ?? fetch;
-  const listedLogins = options.githubLogins ?? new Map<string, string>();
-
-  async function githubLogin(ref: PullRequestRef, userId: string): Promise<string | null> {
-    const listed = listedLogins.get(userId);
-    if (listed) return listed;
-    if (!options.workosApiKey) return null;
-    const response = await request(`https://api.workos.com/user_management/users/${encodeURIComponent(userId)}/identities`, {
-      headers: { authorization: `Bearer ${options.workosApiKey}` },
-      signal: AbortSignal.timeout(WORKOS_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`WorkOS answered HTTP ${response.status}`);
-    const body = (await response.json()) as unknown;
-    const identities = Array.isArray(body) ? body : (body as { data?: unknown })?.data;
-    if (!Array.isArray(identities)) return null;
-    const github = identities.find(
-      (identity): identity is { idp_id: string } =>
-        typeof identity?.provider === 'string' &&
-        identity.provider.toLowerCase() === 'githuboauth' &&
-        typeof identity.idp_id === 'string' &&
-        /^\d+$/.test(identity.idp_id),
-    );
-    return github ? options.github.loginForAccountId(ref, Number(github.idp_id)) : null;
-  }
+  const githubLogin = createGithubLoginLookup({
+    githubLogins: options.githubLogins,
+    workosApiKey: options.workosApiKey,
+    fetch: options.fetch,
+    loginForAccountId: (ref, accountId) => options.github.loginForAccountId(ref, accountId),
+  });
 
   return createTool({
     id: 'request_review_from_approver',
@@ -265,6 +247,48 @@ export function createApproverReviewTool(options: ApproverReviewOptions) {
   });
 }
 
+export interface GithubLoginLookupOptions {
+  /** WorkOS user id to GitHub login. These logins come before the WorkOS lookup. */
+  githubLogins?: ReadonlyMap<string, string>;
+  /** Lets the lookup find the GitHub account of a person who signs in to Factory with GitHub. */
+  workosApiKey?: string;
+  /** Reads the login of a GitHub account id. The repository of `ref` gives the installation of the app. */
+  loginForAccountId(ref: PullRequestRef, accountId: number): Promise<string | null>;
+  /** For tests. */
+  fetch?: typeof fetch;
+}
+
+/**
+ * Finds the GitHub login of a Factory user: first in FACTORY_GITHUB_LOGINS,
+ * then in the GitHub identity of the person in WorkOS. Returns null when
+ * neither knows it. Throws when WorkOS fails.
+ */
+export function createGithubLoginLookup(options: GithubLoginLookupOptions): (ref: PullRequestRef, userId: string) => Promise<string | null> {
+  const request = options.fetch ?? fetch;
+  const listedLogins = options.githubLogins ?? new Map<string, string>();
+  return async (ref, userId) => {
+    const listed = listedLogins.get(userId);
+    if (listed) return listed;
+    if (!options.workosApiKey) return null;
+    const response = await request(`https://api.workos.com/user_management/users/${encodeURIComponent(userId)}/identities`, {
+      headers: { authorization: `Bearer ${options.workosApiKey}` },
+      signal: AbortSignal.timeout(WORKOS_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`WorkOS answered HTTP ${response.status}`);
+    const body = (await response.json()) as unknown;
+    const identities = Array.isArray(body) ? body : (body as { data?: unknown })?.data;
+    if (!Array.isArray(identities)) return null;
+    const github = identities.find(
+      (identity): identity is { idp_id: string } =>
+        typeof identity?.provider === 'string' &&
+        identity.provider.toLowerCase() === 'githuboauth' &&
+        typeof identity.idp_id === 'string' &&
+        /^\d+$/.test(identity.idp_id),
+    );
+    return github ? options.loginForAccountId(ref, Number(github.idp_id)) : null;
+  };
+}
+
 /**
  * The last person who did something on the card: moved it, or approved a run
  * on it. When no person did, the person who started the card's session.
@@ -293,12 +317,12 @@ export function findApprover(card: Card, approvals: AuditEvent[]): Approver | nu
  * `github:…` or `factory-rule-dispatcher`. Factory's own isHumanActorId is
  * not exported since 0.32.0.
  */
-function isPerson(actorId: string | undefined): actorId is string {
+export function isPerson(actorId: string | undefined): actorId is string {
   return WORKOS_USER_ID.test(actorId ?? '');
 }
 
 /** The run approvals in the project, newest first, back to the time when the card was made. */
-async function approvalsOf(audit: AuditLog, address: SessionAddress, card: Card): Promise<AuditEvent[]> {
+export async function approvalsOf(audit: AuditLog, address: SessionAddress, card: Pick<Card, 'createdAt'>): Promise<AuditEvent[]> {
   const events: AuditEvent[] = [];
   let before: string | undefined;
   for (let page = 0; page < AUDIT_MAX_PAGES; page++) {

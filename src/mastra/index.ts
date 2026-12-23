@@ -58,6 +58,7 @@ import { RELEASE_CONFIG } from './release/config';
 import { githubAppRelease, npmRegistry } from './release/github';
 import { ReleaseIntegration } from './release/integration';
 import { releaseGithubRules } from './release/rules';
+import { githubAppPullRequestAssignee, PullRequestAssigneeIntegration } from './pull-request-assignee';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { SlackQuestionsIntegration } from './slack-questions';
@@ -367,6 +368,9 @@ function securityIssueStatusIntegrations(): FactoryIntegration[] {
   ];
 }
 
+/** WorkOS user id to GitHub login, for the review requests and the assignees of pull requests. */
+const githubLogins = parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS);
+
 export const factory = new MastraFactory({
   configVersion: 'factory-self-hosted-v1',
   // Reads WORKOS_API_KEY, WORKOS_CLIENT_ID, and WORKOS_REDIRECT_URI. The redirect defaults to <publicUrl>/auth/callback.
@@ -390,9 +394,22 @@ export const factory = new MastraFactory({
       cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
       audit: () => storage.getDomain<AuditStorage>('audit'),
       github: githubAppReviewer(github),
-      githubLogins: parseGithubLogins(process.env.FACTORY_GITHUB_LOGINS),
+      githubLogins,
       workosApiKey: requiredEnv('WORKOS_API_KEY'),
       // claude-review picks the reviewers of the pull requests of automated cards.
+      isAutomated: workItem => isAutomatedWorkItem(workItem, factoryAppLogin),
+    }),
+    // Each pull request that an agent opens, on every board, gets a person as
+    // its assignee: the last person who moved the card or approved a run, else
+    // the person who added the label that brought it into intake (see
+    // pull-request-assignee.ts). A card that an automated input started and no
+    // person moved gets no assignee.
+    new PullRequestAssigneeIntegration({
+      cards: () => storage.getDomain<WorkItemsStorage>('work-items'),
+      audit: () => storage.getDomain<AuditStorage>('audit'),
+      github: githubAppPullRequestAssignee(github),
+      githubLogins,
+      workosApiKey: requiredEnv('WORKOS_API_KEY'),
       isAutomated: workItem => isAutomatedWorkItem(workItem, factoryAppLogin),
     }),
     ...issueStatusIntegrations(),
