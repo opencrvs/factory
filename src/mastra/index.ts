@@ -29,6 +29,7 @@ import { appLogin, AUTOMATIONS_BOARD_KEY, automationsBoard, isAutomatedWorkItem,
 import { HOTFIX_BOARD_KEY, HOTFIX_PHASES, hotfixBoard } from './boards/hotfix';
 import { mainBoard } from './boards/main';
 import { RELEASE_BOARD_KEY, RELEASE_PHASES, releaseBoard } from './boards/release';
+import { RENOVATE_BOARD_KEY, renovateBoard } from './boards/renovate';
 import { githubAppE2EPods } from './e2e-pods/github';
 import { E2EPodsIntegration } from './e2e-pods/integration';
 import { parseE2EPodsConfig } from './e2e-pods/job';
@@ -58,11 +59,21 @@ import { RELEASE_CONFIG } from './release/config';
 import { githubAppRelease, npmRegistry } from './release/github';
 import { ReleaseIntegration } from './release/integration';
 import { releaseGithubRules } from './release/rules';
+import { pullRequestCardOf } from './renovate/card';
+import { RENOVATE_CONFIG } from './renovate/config';
+import { WORKER_PHASES } from './renovate/decide';
+import { githubAppRenovate } from './renovate/github';
+import { githubAppRenovateWrites } from './renovate/github-writes';
+import { RenovateIntegration } from './renovate/integration';
+import { npmLookup } from './renovate/npm';
+import { PgPrescreenStore } from './renovate/store';
+import { RenovateWorkerIntegration } from './renovate/worker';
 import { githubAppPullRequestAssignee, PullRequestAssigneeIntegration } from './pull-request-assignee';
 import { githubAppPullRequestLabels, PullRequestLabelsIntegration } from './pull-request-labels';
 import { ClaudeReviewRequestIntegration, githubAppClaudeReviewRequest } from './claude-review-request';
 import { removeIdleSessionFolders } from './session-cleanup';
 import { PgQuestionStore } from './slack-question-store';
+import { createSlackClient } from './slack-api';
 import { SlackQuestionsIntegration } from './slack-questions';
 import { trivyGithubRules } from './trivy/rules';
 import { PatchedMastraAuthWorkos } from './workos-auth';
@@ -337,6 +348,43 @@ console.info(
 );
 
 /**
+ * The Renovate board (see boards/renovate.ts and renovate/). An agent gives a
+ * verdict on a security pull request of Renovate. The worker then closes the
+ * pull request, or asks a person in SLACK_QUESTIONS_CHANNEL_ID to merge it. It
+ * never merges. With `renovate` or `all` in FACTORY_INPUTS_OFF, the worker only
+ * logs what it would do.
+ */
+const prescreenStore = new PgPrescreenStore({ connectionString: databaseUrl });
+await prescreenStore.migrate();
+
+function renovateSlack(): ((text: string) => Promise<unknown>) | null {
+  const botToken = optionalEnv('SLACK_BOT_TOKEN');
+  const channel = optionalEnv('SLACK_QUESTIONS_CHANNEL_ID');
+  if (!botToken || !channel) return null;
+  const slack = createSlackClient({ botToken });
+  return text => slack.postMessage({ channel, text });
+}
+
+function renovateIntegrations(): FactoryIntegration[] {
+  const shared = { config: RENOVATE_CONFIG, github: githubAppRenovate(github, RENOVATE_CONFIG.repository), store: prescreenStore, boardKey: RENOVATE_BOARD_KEY };
+  return [
+    new RenovateIntegration({
+      ...shared,
+      npm: npmLookup(),
+      prescreenPhase: WORKER_PHASES.prescreen,
+      cardOf: pullRequestCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
+    }),
+    new RenovateWorkerIntegration({
+      ...shared,
+      writes: githubAppRenovateWrites(github, RENOVATE_CONFIG.repository),
+      postInSlack: renovateSlack(),
+      startLabel: START_LABEL,
+      dryRun: inputsOff.has('all') || inputsOff.has(RENOVATE_BOARD_KEY),
+    }),
+  ];
+}
+
+/**
  * With FACTORY_E2E_RUNS_NAMESPACE, the agents get tools to run an E2E test
  * many times in a test pod, and to read the pods and the logs of the E2E
  * environment (see e2e-pods/). The factory must run in Kubernetes, and its
@@ -493,6 +541,8 @@ export const factory = new MastraFactory({
       phases: { release: RELEASE_PHASES.release, releasePullRequest: RELEASE_PHASES.releasePullRequest },
       cardOf: factoryCardOf(() => storage.getDomain<WorkItemsStorage>('work-items')),
     }),
+    // The agent tools of the Renovate board, and its worker (see renovate/).
+    ...renovateIntegrations(),
     // Test pods and read access to the E2E environment for the agents (see e2e-pods/).
     ...e2ePodsIntegrations(),
     // Each pull request that an agent opens gets "🔒 Keep e2e". With this
@@ -528,12 +578,13 @@ const preparedArgs = await factory.prepare();
 
 // The Main board for the issues of people, the Automations board for the
 // issues of the automated inputs, the Release board for the releases of
-// opencrvs-core, and the Hotfix board when its configuration is correct (see
+// opencrvs-core, the Renovate board for the security pull requests of
+// Renovate, and the Hotfix board when its configuration is correct (see
 // boards/). Each start writes them into every project, so edits to them in the
 // Factory UI are lost at the next start. Factory refuses a board that removes a
 // phase while a card is in it. Then the project keeps its stored board, and the
 // server still starts.
-const boards = [mainBoard(), automationsBoard(), releaseBoard(RELEASE_CONFIG), ...(hotfixConfig && hotfixReady ? [hotfixBoard(runningHotfixConfig(hotfixConfig))] : [])];
+const boards = [mainBoard(), automationsBoard(), releaseBoard(RELEASE_CONFIG), renovateBoard(), ...(hotfixConfig && hotfixReady ? [hotfixBoard(runningHotfixConfig(hotfixConfig))] : [])];
 for (const board of boards) {
   try {
     await factory.upsertBoard(board, { projects: 'all' });
