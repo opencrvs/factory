@@ -2,7 +2,7 @@
 
 ## The boards
 
-The factory has four boards. They are defined in code in `src/mastra/boards/`. Every time the server starts, it writes these boards into every project with `factory.upsertBoard()`. This means any change you make to a board in the Factory UI is lost at the next restart. Always change boards in the code. See [Change the factory](#change-the-factory).
+The factory has five boards. They are defined in code in `src/mastra/boards/`. Every time the server starts, it writes these boards into every project with `factory.upsertBoard()`. This means any change you make to a board in the Factory UI is lost at the next restart. Always change boards in the code. See [Change the factory](#change-the-factory).
 
 | Board | Key | Code | What goes on it |
 | --- | --- | --- | --- |
@@ -10,6 +10,7 @@ The factory has four boards. They are defined in code in `src/mastra/boards/`. E
 | [Automations](#the-automations-board) | `automations` | `boards/automations.ts` | Issues that the factory files by itself, such as flaky E2E tests, and Trivy issues from opencrvs/security. |
 | [Release](#the-release-board) | `release` | `boards/release.ts`, `release/` | A release issue, such as `Release 2.1.5` with the label `release`. Creating it starts the release pipeline. |
 | [Hotfix](#the-hotfix-board) | `hotfix` | `boards/hotfix.ts`, `hotfix/` | Issues with a label such as `hotfix:2.0.x`, in opencrvs-core and opencrvs/security. The board exists only when `FACTORY_HOTFIX_LINES` is set. |
+| [Renovate](#the-renovate-board) | `renovate` | `boards/renovate.ts`, `renovate/` | Security pull requests of Renovate in opencrvs-core. An agent gives a verdict: merge now, merge later, close or needs a person. Code then closes the pull request, or asks a person in Slack to merge it. Intake routes must bring the pull requests to the board. |
 
 ```mermaid
 flowchart TD
@@ -337,6 +338,49 @@ The factory checks every 2 minutes and only looks at moves since its last check.
 
   The third route also keeps a hotfix card in place when the merge into `develop` closes the issue. The merge rules then move it to Done. Test each route with `POST .../intake/test` before you rely on it.
 
+### The Renovate board
+
+The Renovate board is for the security pull requests of Renovate in opencrvs-core. The skill `opencrvs-renovate-prescreen` has the rules for the verdict, and `renovate/decide.ts` has the rules of the worker. Every 5 minutes the worker looks at the cards:
+
+- **Intake**: when CI is complete, green or red, it adds the label `factory:start`, and a route moves the card to Prescreen.
+- **Merge now**: when CI is green, it asks in Slack to approve and merge the pull request right away, once for each commit. It never merges. It runs red CI again one time. When CI is still red, the pull request has conflicts or a reviewer requested changes, it moves the card to Needs a person and posts in Slack.
+- **Close**: it closes the pull request with a comment that has the reason of the agent.
+- A new commit after the verdict sends the card back to Prescreen.
+
+It posts in `SLACK_QUESTIONS_CHANNEL_ID`. Without Slack, nobody gets a message to merge. The GitHub App needs Actions: write to run CI again. Without it, red CI goes to Needs a person. With `renovate` (or `all`) in `FACTORY_INPUTS_OFF`, the worker changes nothing and logs what it would do (`[renovate-worker] DRY RUN`).
+
+An admin adds these intake routes to the project (`POST /web/factory/projects/<project>/intake-routes`). Put the Renovate board before the Main board in the intake order. Otherwise the Main board takes the pull requests.
+
+```json
+{ "name": "Renovate security pull requests go to Intake", "on": ["pull_request.opened"],
+  "when": { "operator": "AND", "conditions": [
+    { "field": "source.kind", "operator": "equals", "value": "pull_request" },
+    { "field": "source.repository", "operator": "equals", "value": "opencrvs/opencrvs-core" },
+    { "field": "item.author", "operator": "equals", "value": "renovate[bot]" },
+    { "field": "item.title", "operator": "contains", "value": "[security]" }] },
+  "target": { "boardKey": "renovate", "phaseKey": "intake" } }
+```
+
+```json
+{ "name": "Renovate pull requests with factory:start go to Prescreen", "on": ["pull_request.updated"],
+  "when": { "operator": "AND", "conditions": [
+    { "field": "event.labels.added", "operator": "in", "value": ["factory:start"] },
+    { "field": "card.phase", "operator": "equals", "value": "intake" }] },
+  "target": { "boardKey": "renovate", "phaseKey": "prescreen" } }
+```
+
+```json
+{ "name": "Merged Renovate pull requests go to Done", "on": ["pull_request.merged"],
+  "target": { "boardKey": "renovate", "phaseKey": "done" } }
+```
+
+```json
+{ "name": "Closed Renovate pull requests go to Canceled", "on": ["pull_request.closed"],
+  "target": { "boardKey": "renovate", "phaseKey": "canceled" } }
+```
+
+The first route reads the title and not the label `Security`, because Renovate adds the label after it opens the pull request. The routes do not bring in pull requests that were open before.
+
 ## About Mastra Factory
 
 Mastra Factory is an open source environment for building software with coding agents. Connect your repository to turn issues into plans, implementations, and reviewed pull requests.
@@ -440,7 +484,7 @@ When you change the Node.js version in `opencrvs-core/.nvmrc`, change the `FROM`
 | `FACTORY_SESSION_MAX_IDLE_DAYS` | `7` | At start, delete the session folders that had no change for this many days. `0` turns it off. |
 | `FACTORY_ISSUE_PROJECT` | — | The GitHub project that tracks the issues, such as `opencrvs/4`. The factory updates the Status of an issue there as its card moves. See [The Main board](#the-main-board). |
 | `FACTORY_INPUT_MAX_ACTIVE` | `1` | How many cards of one automated check can be in progress at the same time. See [The Automations board](#the-automations-board). |
-| `FACTORY_INPUTS_OFF` | — | The automated checks to turn off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. |
+| `FACTORY_INPUTS_OFF` | — | The automated checks to turn off, such as `flaky-e2e`, or `all`. Their cards stay in Intake. `renovate` puts the worker of the Renovate board in dry run. |
 | `FACTORY_HOTFIX_LINES` | — | The supported release lines of the hotfix board, oldest first, such as `2.0.x,2.1.x`. Without it, there is no hotfix board. See [The Hotfix board](#the-hotfix-board). |
 | `FACTORY_HOTFIX_REPOSITORY` | `opencrvs/opencrvs-core` | The repository of the release lines. |
 | `FACTORY_HOTFIX_FINAL_TARGET` | `develop` | The branch that gets every fix last. |
